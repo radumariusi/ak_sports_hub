@@ -52,6 +52,7 @@ object SourceReasons {
         }
         Confidence.EVENT -> "Numele canalului EVENT / PPV arată meciul: „$channelName”."
         Confidence.STATION -> station(match, source.station, providers)
+        Confidence.STATION_GENERIC -> (source.station ?: channelName).let { "Rețea generică anunțată fără număr ($it) — presupus canalul principal." }
         Confidence.LEARNED -> "Ai confirmat canalul la alt meci din ${match.competition ?: "aceeași competiție"}" +
             (source.station?.let { " ($it)" } ?: "") + "."
         Confidence.DEDICATED -> "Canal dedicat: ${source.station ?: channelName} transmite de obicei " +

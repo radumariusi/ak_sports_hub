@@ -119,8 +119,11 @@ object LiveOnSat {
                 continue
             }
             if (line.link && line.inTable && home != null && time != null && fixture.find(text) == null) {
-                // Un post al meciului curent (după ora de start).
-                clean(text)?.let { stations += TvStation(it) }
+                // Un post al meciului curent (după ora de start), cu țara extrasă dacă apare la final („Sport TV6 Portugal HD”).
+                clean(text)?.let { rawName ->
+                    val (_, country) = StationNames.splitCountry(rawName)
+                    stations += TvStation(rawName, country)
+                }
                 continue
             }
             val f = fixture.find(text)

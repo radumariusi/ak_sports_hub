@@ -48,6 +48,8 @@ data class SportsSettings(
     val euroLeagueEnabled: Boolean = true,
     /** Canalele EVENT / PPV din playlisturi: meciul citit din numele canalului. */
     val eventChannels: Boolean = true,
+    /** Ascunde presupunerile (drepturi TV / rețele generice) în spatele unui rând pliabil când există surse sigure. */
+    val hideGuessesWhenSure: Boolean = true,
     /** Doar competițiile importante (`CompetitionFilter`): restul meciurilor nu intră în listă. */
     val topCompetitionsOnly: Boolean = true,
     /** Fusul orelor scrise fără fus în numele canalelor EVENT („20:00”); gol = fusul televizorului. */
@@ -160,6 +162,7 @@ class SportsSettingsStore(context: Context) {
                 usLeaguesEnabled = o.optBoolean("usLeagues", d.usLeaguesEnabled),
                 euroLeagueEnabled = o.optBoolean("euroLeague", d.euroLeagueEnabled),
                 eventChannels = o.optBoolean("eventChannels", d.eventChannels),
+                hideGuessesWhenSure = o.optBoolean("hideGuessesWhenSure", d.hideGuessesWhenSure),
                 topCompetitionsOnly = o.optBoolean("topCompetitionsOnly", d.topCompetitionsOnly),
                 eventZone = o.optString("eventZone", d.eventZone),
                 sports = if (!o.has("sports")) d.sports else o.optJSONArray("sports").strings().mapNotNull(Sport::fromName).let { saved ->
@@ -210,6 +213,7 @@ class SportsSettingsStore(context: Context) {
         put("usLeagues", s.usLeaguesEnabled)
         put("euroLeague", s.euroLeagueEnabled)
         put("eventChannels", s.eventChannels)
+        put("hideGuessesWhenSure", s.hideGuessesWhenSure)
         put("topCompetitionsOnly", s.topCompetitionsOnly)
         put("eventZone", s.eventZone)
         put("sports", JSONArray(s.sports.map { it.name }))

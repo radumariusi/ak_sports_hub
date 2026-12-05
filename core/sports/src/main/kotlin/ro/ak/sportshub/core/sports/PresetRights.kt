@@ -68,15 +68,15 @@ object PresetRights {
     val rules: List<RightsRule> = listOf(
         // ---------- Marea Britanie ----------
         rule(EPL, "UK", "Sky Sports Main Event", "Sky Sports Premier League", "TNT Sports 1", "Sky Sports Ultra HDR", excludes = NOT_EPL),
-        rule(UCL, "UK", "TNT Sports 1", "TNT Sports 2", "TNT Sports 3", "TNT Sports 4", "TNT Sports Ultimate", "Amazon Prime Video", excludes = NOT_UEFA),
+        rule(UCL, "UK", "TNT Sports 1", "TNT Sports 2", "TNT Sports 3", "TNT Sports 4", "TNT Sports Ultimate", excludes = NOT_UEFA),
         rule(UEL, "UK", "TNT Sports 1", "TNT Sports 2", "TNT Sports 3", excludes = NOT_UEFA),
         rule(UECL, "UK", "TNT Sports 1", "TNT Sports 2", "TNT Sports 3", excludes = NOT_UEFA),
-        rule(CHAMPIONSHIP, "UK", "Sky Sports Football", "Sky Sports Main Event", "Sky Sports+", excludes = listOf("women", "womens")),
+        rule(CHAMPIONSHIP, "UK", "Sky Sports Football", "Sky Sports Main Event", excludes = listOf("women", "womens")),
         rule(FACUP, "UK", "TNT Sports 1", "TNT Sports 2", "BBC One", excludes = NOT_FACUP),
         rule(SCOTLAND, "UK", "Sky Sports Football", "Sky Sports Main Event", "Sky Sports Scotland", excludes = listOf("women", "womens", "championship")),
         rule(LALIGA, "UK", "Premier Sports 1", "Premier Sports 2", excludes = NOT_LALIGA),
         rule(SERIEA, "UK", "TNT Sports 1", "TNT Sports 2", "TNT Sports 3", excludes = NOT_SERIEA),
-        rule(BUNDESLIGA, "UK", "Sky Sports Football", "Sky Sports Main Event", "Sky Sports Mix", excludes = NOT_BUNDESLIGA),
+        rule(BUNDESLIGA, "UK", "Sky Sports Football", "Sky Sports Main Event", excludes = NOT_BUNDESLIGA),
         rule(F1, "UK", "Sky Sports F1", "Sky Sports Main Event", excludes = listOf("academy")),
         rule(MOTOGP, "UK", "TNT Sports 1", "TNT Sports 2"),
         rule(NFL, "UK", "Sky Sports NFL", "Sky Sports Main Event", "Sky Sports Arena"),
@@ -100,27 +100,26 @@ object PresetRights {
         rule(SNOOKER, null, "Eurosport 1", "Eurosport 2"),
 
         // ---------- SUA ----------
-        rule(NFL, "USA", "CBS", "FOX", "NBC", "ESPN", "ABC", "NFL Network", "Amazon Prime Video", "Peacock", "Netflix", listedPerGame = true),
-        rule(NBA, "USA", "ESPN", "ABC", "NBC", "Peacock", "Amazon Prime Video", "NBA TV", listedPerGame = true),
+        rule(NFL, "USA", "CBS", "FOX", "NBC", "ESPN", "ABC", "NFL Network", listedPerGame = true),
+        rule(NBA, "USA", "ESPN", "ABC", "NBC", "NBA TV", listedPerGame = true),
         rule(NHL, "USA", "ESPN", "ESPN2", "ABC", "TNT", "TBS", "truTV", "NHL Network", listedPerGame = true),
-        rule(MLB, "USA", "FOX", "FS1", "NBC", "Netflix", "TBS", "MLB Network", listedPerGame = true),
-        rule(MLS, "USA", "Apple TV", "FOX", "FS1", excludes = NOT_MLS, listedPerGame = true),
-        rule(EPL, "USA", "NBC", "USA Network", "Peacock", "CNBC", excludes = NOT_EPL),
-        rule(UCL, "USA", "CBS", "CBS Sports Network", "Paramount+", "TUDN", "UniMas", excludes = NOT_UEFA),
-        rule(LALIGA, "USA", "ESPN", "ESPN2", "ESPN Deportes", "ESPN+", excludes = NOT_LALIGA),
-        rule(BUNDESLIGA, "USA", "ESPN", "ESPN2", "ESPN+", excludes = NOT_BUNDESLIGA),
-        rule(SERIEA, "USA", "CBS Sports Network", "Paramount+", "CBS Sports Golazo", excludes = NOT_SERIEA),
-        rule(F1, "USA", "Apple TV", excludes = listOf("academy")),
+        rule(MLB, "USA", "FOX", "FS1", "NBC", "TBS", "MLB Network", listedPerGame = true),
+        rule(MLS, "USA", "FOX", "FS1", excludes = NOT_MLS, listedPerGame = true),
+        rule(EPL, "USA", "NBC", "USA Network", "CNBC", excludes = NOT_EPL),
+        rule(UCL, "USA", "CBS", "CBS Sports Network", "TUDN", "UniMas", excludes = NOT_UEFA),
+        rule(LALIGA, "USA", "ESPN", "ESPN2", "ESPN Deportes", excludes = NOT_LALIGA),
+        rule(BUNDESLIGA, "USA", "ESPN", "ESPN2", excludes = NOT_BUNDESLIGA),
+        rule(SERIEA, "USA", "CBS Sports Network", "CBS Sports Golazo", excludes = NOT_SERIEA),
 
         // ---------- Canada ----------
         rule(NHL, "Canada", "Sportsnet", "Sportsnet ONE", "Sportsnet 360", "CBC", "TVA Sports"),
         rule(NBA, "Canada", "TSN", "TSN 1", "TSN 2", "Sportsnet", "Sportsnet ONE", teams = RAPTORS),
-        rule(NFL, "Canada", "TSN", "TSN 1", "CTV", "DAZN"),
+        rule(NFL, "Canada", "TSN", "TSN 1", "CTV"),
         rule(MLB, "Canada", "Sportsnet", "Sportsnet ONE", teams = BLUE_JAYS),
 
         // ---------- Germania ----------
         rule(BUNDESLIGA, "Germany", "Sky Sport Bundesliga", "Sky Sport Top Event", "DAZN 1", "DAZN 2", excludes = NOT_BUNDESLIGA),
-        rule(UCL, "Germany", "DAZN 1", "DAZN 2", "Amazon Prime Video", excludes = NOT_UEFA),
+        rule(UCL, "Germany", "DAZN 1", "DAZN 2", excludes = NOT_UEFA),
         rule(EPL, "Germany", "Sky Sport Premier League", "Sky Sport Top Event", excludes = NOT_EPL),
         rule(F1, "Germany", "Sky Sport F1", excludes = listOf("academy")),
 
@@ -132,14 +131,14 @@ object PresetRights {
 
         // ---------- Italia ----------
         rule(SERIEA, "Italy", "DAZN 1", "Sky Sport Calcio", "Sky Sport Uno", "Zona DAZN", excludes = NOT_SERIEA),
-        rule(UCL, "Italy", "Sky Sport Uno", "Sky Sport Calcio", "Amazon Prime Video", excludes = NOT_UEFA),
-        rule(F1, "Italy", "Sky Sport F1", "TV8", excludes = listOf("academy")),
-        rule(MOTOGP, "Italy", "Sky Sport MotoGP", "TV8"),
+        rule(UCL, "Italy", "Sky Sport Uno", "Sky Sport Calcio", excludes = NOT_UEFA),
+        rule(F1, "Italy", "Sky Sport F1", excludes = listOf("academy")),
+        rule(MOTOGP, "Italy", "Sky Sport MotoGP"),
 
         // ---------- Franța ----------
         rule(LIGUE1, "France", "Ligue 1+", "beIN Sports 1", excludes = NOT_LIGUE1),
-        rule(UCL, "France", "Canal+", "Canal+ Foot", "Canal+ Sport", excludes = NOT_UEFA),
-        rule(F1, "France", "Canal+", "Canal+ Sport", excludes = listOf("academy")),
+        rule(UCL, "France", "Canal+ Foot", "Canal+ Sport", excludes = NOT_UEFA),
+        rule(F1, "France", "Canal+ Sport", excludes = listOf("academy")),
 
         // ---------- Portugalia și Olanda ----------
         rule(PORTUGAL, "Portugal", "Sport TV 1", "Sport TV 2", "Sport TV 3", "BTV", "DAZN 1", excludes = listOf("women", "womens", "2")),

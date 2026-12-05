@@ -153,9 +153,10 @@ class SourceTiersTest {
         val order = MatchSources.order(sources, isFavorite = false, prefs = SourcePreferences()).map { it.members.first().channel }
         assertEquals(listOf("mine", "epgsd", "guess4k", "rejected"), order)
         val summary = MatchSources.summary(sources)
-        assertEquals(3, summary.count)
+        // Când există surse sigure, presupunerile nu mai intră în numărul total de surse afișat.
+        assertEquals(2, summary.count)
         assertEquals(2, summary.sure)
-        assertEquals(setOf("en", "ro"), summary.languages)
+        assertEquals(setOf("ro"), summary.languages)
     }
 }
 

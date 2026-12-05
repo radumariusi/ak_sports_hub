@@ -82,8 +82,8 @@ fun SportsSettingsScreen(onOpenKnowledge: () -> Unit = {}) {
                 item {
                     ListRow(
                         title = "Cum se ordonează",
-                        subtitle = "Favorite: limbi preferate 4K, FHD → alte limbi 4K, FHD → limbi preferate HD/SD → restul. " +
-                            "Alte meciuri: rezoluția întâi, orice limbă. Nicio sursă nu e ascunsă.",
+                        subtitle = "Certitudinea primează: confirmat → EPG / PPV → post anunțat exact → presupuneri. " +
+                            "La încredere egală: favoritele pun limbile preferate în față peste prag; restul după rezoluție.",
                         onClick = {},
                     )
                 }
@@ -242,6 +242,14 @@ fun SportsSettingsScreen(onOpenKnowledge: () -> Unit = {}) {
                 }
             },
             SettingsSection("Filtre și potrivire", "Competițiile importante, canale EVENT, dicționar") {
+                item {
+                    ListRow(
+                        title = "Ascunde presupunerile când există surse sigure",
+                        subtitle = "Când un meci are surse din EPG, PPV sau posturi exacte, drepturile TV și rețelele generice stau pliate la final (stil ArenaNow)",
+                        onClick = { update(false) { it.copy(hideGuessesWhenSure = !it.hideGuessesWhenSure) } },
+                        trailing = { SettingValue(if (s.hideGuessesWhenSure) "Da" else "Nu") },
+                    )
+                }
                 item {
                     ListRow(
                         title = "Doar competițiile importante",

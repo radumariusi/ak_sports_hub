@@ -79,6 +79,9 @@ enum class Confidence(val label: String, val guess: Boolean = false) {
     /** Un furnizor anunță postul, iar canalul are același nume (sau e în dicționarul de posturi). */
     STATION("Probabil (post anunțat)"),
 
+    /** Furnizorul a dat doar rețeaua generică fără număr („DAZN”, „beIN Sports”) sau fără țară. */
+    STATION_GENERIC("Presupus (rețea generică)", guess = true),
+
     /** Ai confirmat canalul la alt meci din aceeași competiție. */
     LEARNED("Învățat (aceeași competiție)", guess = true),
 
@@ -90,9 +93,13 @@ enum class Confidence(val label: String, val guess: Boolean = false) {
 
     /**
      * Un post anunțat sau o presupunere pe un canal al cărui EPG arată, la ora meciului, altă emisiune
-     * („Snooker: UK Championship”). Rămâne în listă (nimic ascuns), dar după toate celelalte.
+     * („Snooker: UK Championship”).
      */
     ELSEWHERE("EPG-ul arată altceva", guess = true),
+    ;
+
+    /** Sursă direct dovedită (confirmată manual, EPG sau canal EVENT / PPV). */
+    val direct: Boolean get() = this == CONFIRMED || this == EPG || this == EVENT
 }
 
 /**

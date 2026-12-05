@@ -735,10 +735,9 @@ private fun MatchPreviewPanel(
     }
     val played by appContainer().playbackHealth.state.collectAsStateWithLifecycle()
     val best = remember(entry, favorite, prefs, played) {
-        entry.orderedSources(isFavorite = favorite, prefs = prefs)
-            .map { it.members.first() }
-            .filterNot { it.rejected }
-            .take(3)
+        val part = MatchSources.partition(entry.orderedSources(isFavorite = favorite, prefs = prefs))
+        val pool = if (part.hasSure) part.sureAndExact else part.guesses
+        pool.map { it.members.first() }.take(3)
     }
     val start = Instant.ofEpochMilli(m.start).atZone(zone)
     Column(
@@ -829,10 +828,15 @@ private fun MatchPreviewPanel(
             }
         }
         val more = entry.summary.count - best.size
-        val guesses = entry.summary.count - entry.summary.sure
-        if (more > 0) {
+        val hiddenGuesses = entry.sources.count { !it.rejected && it.confidence.guess && it.confidence != ro.ak.sportshub.core.sports.Confidence.ELSEWHERE }
+        if (more > 0 || (entry.summary.sure > 0 && hiddenGuesses > 0)) {
+            val parts = buildList {
+                if (more > 0) add("+ încă $more " + (if (more == 1) "sursă" else "surse"))
+                if (entry.summary.sure == 0 && hiddenGuesses > 0) add("$hiddenGuesses presupuse")
+                else if (hiddenGuesses > 0) add("$hiddenGuesses presupuneri pliate")
+            }
             Text(
-                text = "+ încă $more " + (if (more == 1) "sursă" else "surse") + (if (guesses > 0) " · $guesses presupuse în total" else ""),
+                text = parts.joinToString(" · "),
                 fontSize = 14.sp,
                 color = AkColors.TextDim,
             )
@@ -1031,6 +1035,7 @@ private fun ro.ak.sportshub.core.sports.Confidence.short(): String = when (this)
     ro.ak.sportshub.core.sports.Confidence.EPG -> "EPG"
     ro.ak.sportshub.core.sports.Confidence.EVENT -> "eveniment"
     ro.ak.sportshub.core.sports.Confidence.STATION -> "anunțat"
+    ro.ak.sportshub.core.sports.Confidence.STATION_GENERIC -> "rețea"
     ro.ak.sportshub.core.sports.Confidence.LEARNED -> "învățat"
     ro.ak.sportshub.core.sports.Confidence.DEDICATED -> "dedicat"
     ro.ak.sportshub.core.sports.Confidence.RIGHTS -> "drepturi TV"

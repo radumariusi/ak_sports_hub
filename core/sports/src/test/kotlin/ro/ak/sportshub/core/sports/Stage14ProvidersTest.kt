@@ -292,8 +292,7 @@ class Stage14MatchingTest {
             "own" to listOf(BusyChannels.Slot(start, start + 6_000_000, "other"), BusyChannels.Slot(start, start + 6_000_000, "m1")),
         )
         val out = BusyChannels.adjust(m, found, busy).associateBy { it.groupKey }
-        assertEquals(Confidence.RIGHTS, out.getValue("sky").confidence)
-        assertEquals(Confidence.STATION, out.getValue("sky").origin)
+        assertFalse("sky" in out)
         assertFalse("tnt" in out)
         assertEquals(Confidence.EPG, out.getValue("epg").confidence)
         assertEquals(Confidence.STATION, out.getValue("free").confidence)

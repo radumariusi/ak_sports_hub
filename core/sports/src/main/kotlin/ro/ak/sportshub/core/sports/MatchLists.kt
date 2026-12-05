@@ -192,10 +192,14 @@ data class MatchSource<T>(
 object MatchSources {
 
     /**
-     * Sursele unui meci, grupate pe canal și apoi pe variante, în ordinea preferințelor
-     * ([SourceRanking]: la favorite limba contează peste prag, la rest primează rezoluția).
-     * Întâi sursele găsite efectiv (confirmate, EPG, post anunțat), apoi presupunerile (învățat, drepturi TV),
-     * apoi cele respinse de tine. În fiecare parte, la egalitate, potrivirea mai sigură vine prima. Nimic nu e ascuns.
+     * Sursele unui meci, grupate pe canal și apoi pe variante, în ordinea strictă a încrederii:
+     * 0. Confirmate de tine (`CONFIRMED`)
+     * 1. Dovedite automat (`EPG`, `EVENT`)
+     * 2. Anunțate exact (`STATION`)
+     * 3. Presupuse (`STATION_GENERIC`, `LEARNED`, `DEDICATED`, `RIGHTS`)
+     * 4. `ELSEWHERE` (bifate „nu transmite”)
+     * 5. Respinse (`rejected`)
+     * În interiorul fiecărui nivel de certitudine, ordinea urmează preferințele ([SourceRanking]: rezoluție, stabilitate C1, limbă).
      */
     fun <T> order(
         sources: List<MatchSource<T>>,
@@ -204,16 +208,10 @@ object MatchSources {
         /** C1: cum a mers sursa la redare (0 stabilă, 1 necunoscută, 2 instabilă); contează la calitate egală. */
         stability: (MatchSource<T>) -> Int = { 1 },
     ): List<ChannelFamily<MatchSource<T>>> {
-        val tiers = sources.groupBy {
-            when {
-                it.rejected -> 3
-                it.confidence == Confidence.ELSEWHERE -> 2
-                it.confidence.guess -> 1
-                else -> 0
-            }
-        }
-        return (0..3).flatMap { tier ->
+        val tiers = sources.groupBy { tierOf(it) }
+        return (0..5).flatMap { tier ->
             val part = tiers[tier].orEmpty().sortedBy { it.confidence.ordinal }
+            if (part.isEmpty()) return@flatMap emptyList()
             val ranked = SourceRanking.rank(
                 part.mapIndexed { i, s -> SourceCandidate(i.toString(), s.language, s.quality, stability(s)) },
                 isFavorite = isFavorite,
@@ -223,14 +221,59 @@ object MatchSources {
         }
     }
 
+    private fun <T> tierOf(s: MatchSource<T>): Int = when {
+        s.rejected -> 5
+        s.confidence == Confidence.ELSEWHERE -> 4
+        s.confidence == Confidence.CONFIRMED -> 0
+        s.confidence.direct -> 1
+        s.confidence == Confidence.STATION -> 2
+        else -> 3
+    }
+
+    /**
+     * Variantele A+B: separă familiile de surse în:
+     * - active (dovedite + anunțate exact; dacă nu există niciuna, include presupunerile);
+     * - presupuneri ascunse implicit (când există cel puțin o sursă sigură/anunțată exact);
+     * - respinse.
+     */
+    data class Partition<T>(
+        val sureAndExact: List<ChannelFamily<MatchSource<T>>>,
+        val guesses: List<ChannelFamily<MatchSource<T>>>,
+        val elsewhere: List<ChannelFamily<MatchSource<T>>>,
+        val rejected: List<ChannelFamily<MatchSource<T>>>,
+    ) {
+        val hasSure: Boolean get() = sureAndExact.isNotEmpty()
+    }
+
+    fun <T> partition(families: List<ChannelFamily<MatchSource<T>>>): Partition<T> {
+        val sure = ArrayList<ChannelFamily<MatchSource<T>>>()
+        val guesses = ArrayList<ChannelFamily<MatchSource<T>>>()
+        val elsewhere = ArrayList<ChannelFamily<MatchSource<T>>>()
+        val rejected = ArrayList<ChannelFamily<MatchSource<T>>>()
+        for (f in families) {
+            val head = f.members.first()
+            when {
+                head.rejected -> rejected += f
+                head.confidence == Confidence.ELSEWHERE -> elsewhere += f
+                head.confidence.guess -> guesses += f
+                else -> sure += f
+            }
+        }
+        return Partition(sure, guesses, elsewhere, rejected)
+    }
+
     fun <T> summary(all: List<MatchSource<T>>): SourceSummary {
-        // Sursele al căror EPG arată altceva nu contează ca surse (rămân doar afișate, la final).
-        val sources = all.filterNot { it.rejected || it.confidence == Confidence.ELSEWHERE }
-        return if (sources.isEmpty()) SourceSummary.NONE else SourceSummary(
-            count = sources.size,
-            languages = sources.mapNotNull { it.language?.lowercase() }.toSet(),
-            best = sources.maxByOrNull { it.quality.rank }?.quality ?: Quality.UNKNOWN,
-            sure = sources.count { !it.confidence.guess },
+        // Sursele al căror EPG arată altceva nu contează ca surse.
+        val valid = all.filterNot { it.rejected || it.confidence == Confidence.ELSEWHERE }
+        if (valid.isEmpty()) return SourceSummary.NONE
+        val sureOnly = valid.filter { !it.confidence.guess }
+        // Când există surse sigure/anunțate exact, sumarul (număr, limbi, calitate) reflectă doar pe ele (A+B).
+        val active = sureOnly.ifEmpty { valid }
+        return SourceSummary(
+            count = active.size,
+            languages = active.mapNotNull { it.language?.lowercase() }.toSet(),
+            best = active.maxByOrNull { it.quality.rank }?.quality ?: Quality.UNKNOWN,
+            sure = sureOnly.size,
         )
     }
 }

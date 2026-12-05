@@ -236,6 +236,7 @@ fun MatchScreen(
                     families = families,
                     favorite = favorite,
                     preferred = settings.sourcePreferences.preferredLanguages,
+                    hideGuessesWhenSure = settings.hideGuessesWhenSure,
                     previewId = previewOf?.channel?.id,
                     returnFocus = returnFocus,
                     header = {
@@ -547,6 +548,7 @@ private fun SourcesList(
     families: List<ChannelFamily<MatchSource<ChannelWithPlaylist>>>,
     favorite: Boolean,
     preferred: List<String>,
+    hideGuessesWhenSure: Boolean,
     previewId: Long?,
     returnFocus: ReturnFocus,
     header: @Composable () -> Unit,
@@ -556,10 +558,16 @@ private fun SourcesList(
 ) {
     val container = appContainer()
     val variantState by container.variantStore.state.collectAsStateWithLifecycle()
-    val (groups, rejected) = remember(families, preferred) { LanguageGroups.split(families, preferred) }
+    val part = remember(families) { MatchSources.partition(families) }
+    var showGuesses by rememberSaveable(entry.match.id) { mutableStateOf(false) }
+    val hideGuesses = hideGuessesWhenSure && part.hasSure
+    val directFamilies = remember(part) { part.sureAndExact.filter { it.members.first().confidence.direct } }
+    val stationFamilies = remember(part) { part.sureAndExact.filter { !it.members.first().confidence.direct } }
+    val stationGroups = remember(stationFamilies, preferred) { LanguageGroups.split(stationFamilies, preferred).first }
+    val guessGroups = remember(part, preferred) { LanguageGroups.split(part.guesses, preferred).first }
     LazyColumn(contentPadding = ListPadding, modifier = modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
         item(key = "header") { header() }
-        if (families.isEmpty()) {
+        if (part.sureAndExact.isEmpty() && part.guesses.isEmpty() && part.elsewhere.isEmpty() && part.rejected.isEmpty()) {
             item(key = "empty") {
                 val later = !ro.ak.sportshub.core.sports.SourceWindow.searches(entry.match, System.currentTimeMillis(), java.time.ZoneId.systemDefault())
                 Text(
@@ -606,20 +614,62 @@ private fun SourcesList(
                 )
             }
         }
-        groups.forEach { (g, list) ->
-            item(key = "g:" + g.name) {
-                GroupHeader(LanguageGroups.label(g, preferred), list.size)
+        if (directFamilies.isNotEmpty()) {
+            item(key = "g:direct") {
+                GroupHeader("Surse directe (EPG & PPV)", directFamilies.size)
             }
-            list.forEach { family(it) }
+            directFamilies.forEach { family(it) }
         }
-        if (rejected.isNotEmpty()) {
-            item(key = "g:rejected") { GroupHeader("Respinse de tine (nu e meciul)", rejected.size, dim = true) }
-            rejected.forEach { family(it) }
+        if (stationFamilies.isNotEmpty()) {
+            stationGroups.forEach { (g, list) ->
+                item(key = "g:st:" + g.name) {
+                    GroupHeader("Posturi anunțate · ${LanguageGroups.label(g, preferred)}", list.size)
+                }
+                list.forEach { family(it) }
+            }
+        }
+        if (part.guesses.isNotEmpty()) {
+            if (hideGuesses && !showGuesses) {
+                item(key = "guesses:toggle") {
+                    ListRow(
+                        title = "+ Arată ${part.guesses.size} presupuneri (drepturi TV / rețele generice)",
+                        titleSize = 15.sp,
+                        subtitle = "Ascunse implicit pentru că există deja surse sigure sau posturi exacte",
+                        onClick = { showGuesses = true },
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            } else {
+                if (hideGuesses) {
+                    item(key = "guesses:hide") {
+                        ListRow(
+                            title = "− Ascunde presupunerile",
+                            titleSize = 14.sp,
+                            onClick = { showGuesses = false },
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+                guessGroups.forEach { (g, list) ->
+                    item(key = "g:guess:" + g.name) {
+                        GroupHeader("Presupuneri · ${LanguageGroups.label(g, preferred)}", list.size, dim = true)
+                    }
+                    list.forEach { family(it) }
+                }
+            }
+        }
+        if (part.elsewhere.isNotEmpty()) {
+            item(key = "g:elsewhere") { GroupHeader("Bifate „nu transmite”", part.elsewhere.size, dim = true) }
+            part.elsewhere.forEach { family(it) }
+        }
+        if (part.rejected.isNotEmpty()) {
+            item(key = "g:rejected") { GroupHeader("Respinse de tine (nu e meciul)", part.rejected.size, dim = true) }
+            part.rejected.forEach { family(it) }
         }
         item(key = "foot") {
             Text(
-                text = "Calitatea și limba vin din playlist (✓ = rezoluția văzută la redare). În fiecare grup: întâi sursele găsite, apoi cele " +
-                    "presupuse, apoi cele al căror EPG arată altceva" + (if (favorite) " (meci favorit: limbile preferate întâi)." else ".") +
+                text = "Calitatea și limba vin din playlist (✓ = rezoluția văzută la redare). Certitudinea primează: întâi EPG și PPV, apoi posturile exacte, apoi presupunerile" +
+                    (if (favorite) " (meci favorit: limbile preferate întâi)." else ".") +
                     " OK: previzualizare în dreapta, încă un OK: tot ecranul. OK lung: e meciul / nu e / alt canal. ◀ ▶: taburile.",
                 fontSize = 12.sp,
                 color = AkColors.TextDim,
@@ -749,7 +799,7 @@ private fun SourceActions(
         onSelect = { i -> actions[i].second() },
         details = why,
         hint = when (source.origin) {
-            Confidence.STATION, Confidence.ELSEWHERE -> "„E meciul” / „Nu e” leagă (sau nu) postul anunțat de canalul ăsta și la meciurile viitoare."
+            Confidence.STATION, Confidence.STATION_GENERIC, Confidence.ELSEWHERE -> "„E meciul” / „Nu e” leagă (sau nu) postul anunțat de canalul ăsta și la meciurile viitoare."
             Confidence.RIGHTS, Confidence.DEDICATED, Confidence.LEARNED, Confidence.CONFIRMED ->
                 "Alegerea se ține minte pentru meciurile din ${match.competition ?: "aceeași competiție"}."
             Confidence.EPG -> "Alegerea e doar pentru meciul ăsta (EPG-ul canalului l-a arătat)."

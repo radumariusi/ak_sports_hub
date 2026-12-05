@@ -213,6 +213,13 @@ object TeamNames {
         return sameCore(a, b)
     }
 
+    /** Cuvinte prea comune ca să potrivească singure o echipă cu un nume mai lung („Paris FC” ≠ „Paris Saint-Germain”). */
+    private val ambiguousSingleTokens = setOf(
+        "paris", "united", "city", "real", "athletic", "atletico", "sporting", "racing", "dinamo", "dynamo",
+        "inter", "milan", "national", "nacional", "olympic", "olympique", "union", "rovers", "wanderers",
+        "albion", "town", "county", "central", "america", "san", "saint", "santa", "new", "royal", "club",
+    )
+
     /** Aceeași echipă, fără să conteze semnul de tineret, rezerve sau feminin. */
     private fun sameCore(a: Parts, b: Parts): Boolean {
         if (a === b) return a.core.isNotEmpty()
@@ -222,9 +229,10 @@ object TeamNames {
         if (ca == cb) return true
         val (small, big) = if (ca.size <= cb.size) a to b else b to a
         if (small.core.none { it.length >= 3 }) return false
-        if (big.core.containsAll(small.core)) return true
         // „Paris Saint-Germain” / „ParisSaintGermain”: aceleași litere, alt despărțit.
-        return small.joined == big.joined
+        if (small.joined == big.joined) return true
+        if (small.core.size == 1 && big.core.size > 1 && small.core.first() in ambiguousSingleTokens) return false
+        return big.core.containsAll(small.core)
     }
 
     /** Cuvintele care, puse după o echipă favorită, o țin doar la echipa mare („Manchester United seniori”). */

@@ -279,7 +279,8 @@ class MatchListsTest {
         assertEquals(listOf("uk:sky", "ro:digi", "de:sky"), fav.map { it.key })
         assertEquals(listOf("enfhd", "enhd"), fav[0].members.map { it.channel })
         val other = MatchSources.order(sources, isFavorite = false, prefs = SourcePreferences())
-        assertEquals("de:sky", other.first().key)
+        // Certitudinea primează: EPG (uk:sky) rămâne înaintea STATION (de:sky), chiar dacă de:sky e 4K.
+        assertEquals("uk:sky", other.first().key)
         assertEquals(SourceSummary(4, setOf("de", "en", "ro"), Quality.UHD), MatchSources.summary(sources))
     }
 }

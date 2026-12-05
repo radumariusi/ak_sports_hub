@@ -158,13 +158,19 @@ object MatchAssembler {
         }
     }
 
+    private val COMMON_TEAM_PREFIXES = setOf(
+        "san", "los", "las", "new", "old", "real", "inter", "dinamo", "dynamo", "sporting", "athletic", "atletico",
+        "united", "city", "saint", "santa", "st", "fc", "cf", "ac", "as", "sc", "club", "de", "la", "el", "al",
+    )
+
     /**
      * [written] (din EPG) poate fi echipa [team] scrisă altfel: prescurtată („Arm.”), în altă limbă sau alfabet cu
-     * aceleași prime litere („armeniya”, „armynya”). Un nume cu totul altul („Oakland” față de „Indianapolis Colts”) nu.
+     * aceleași prime litere („armeniya”, „armynya”). Un nume cu totul altul („Oakland” față de „Indianapolis Colts”,
+     * „San Diego” față de „San Antonio”) nu.
      */
     internal fun couldBe(written: String, team: String): Boolean {
-        val w = Sport.fold(written).split(' ').filter { it.length >= 2 }
-        val t = Sport.fold(team).split(' ').filter { it.length >= 2 }
+        val w = Sport.fold(written).split(' ').filter { it.length >= 2 && it !in COMMON_TEAM_PREFIXES }
+        val t = Sport.fold(team).split(' ').filter { it.length >= 2 && it !in COMMON_TEAM_PREFIXES }
         if (w.isEmpty() || t.isEmpty()) return false
         return w.any { a ->
             t.any { b -> b.startsWith(a) || a.startsWith(b) || (a.length >= 3 && b.length >= 3 && a.take(3) == b.take(3)) }
@@ -207,6 +213,7 @@ object MatchAssembler {
         matches.forEachIndexed { i, m -> byKey.getOrPut(slotKey(m.home, m.away)) { ArrayList() } += i }
         val extra = HashMap<Int, MutableList<Long>>()
         val loose = ArrayList<EventSlot>()
+        val singleIndices = matches.indices.filter { matches[it].isSingleEvent }
         for (slot in slots) {
             val home = slot.home ?: continue
             val away = slot.away.orEmpty()
@@ -217,7 +224,8 @@ object MatchAssembler {
                 while (to < starts.size && starts[to] <= start + SLOT_LEAD_MS) to++
                 (from until to).map { order[it] }
             } else {
-                byKey[slotKey(home, away)].orEmpty()
+                val teamPool = byKey[slotKey(home, away)].orEmpty()
+                if (teamPool.isNotEmpty() || away.isBlank()) teamPool else singleIndices
             }
             val candidates = pool.filter { i ->
                 val m = matches[i]
@@ -245,13 +253,22 @@ object MatchAssembler {
         if (away.isBlank()) "e:" + EventNames.key(home)
         else listOf(TeamNames.cachedKey(home), TeamNames.cachedKey(away)).sorted().joinToString("|")
 
-    private fun sameAs(m: Match, home: String, away: String, sport: Sport?, start: Long): Boolean =
-        if (away.isBlank()) {
-            m.away.isBlank() && EventNames.same(m.home, home) != false &&
-                sameEvent(m.home, m.sport, m.start, home, sport, start, SLOT_LEAD_MS)
-        } else {
-            m.away.isNotBlank() && TeamNames.samePair(m.home, m.away, home, away)
+    private fun sameAs(m: Match, home: String, away: String, sport: Sport?, start: Long): Boolean = when {
+        away.isBlank() -> m.away.isBlank() && EventNames.same(m.home, home) != false &&
+            sameEvent(m.home, m.sport, m.start, home, sport, start, SLOT_LEAD_MS)
+        m.away.isNotBlank() -> TeamNames.samePair(m.home, m.away, home, away)
+        // Gală UFC / Box de la ESPN („UFC 334: Gane vs. Hokit” ca single-event) + canal PPV („Gane vs Hokit”).
+        else -> fightMatchesSingle(m.home, home, away)
+    }
+
+    private fun fightMatchesSingle(eventTitle: String, home: String, away: String): Boolean {
+        val ew = " ${Sport.fold(eventTitle)} "
+        fun hasSide(side: String): Boolean {
+            val tokens = Sport.fold(side).split(' ').filter { it.length >= 3 }
+            return tokens.isNotEmpty() && tokens.all { ew.contains(" $it ") }
         }
+        return hasSide(home) && hasSide(away)
+    }
 
     private fun clusterSlots(slots: List<EventSlot>): List<List<EventSlot>> {
         val groups = ArrayList<MutableList<EventSlot>>()
@@ -642,5 +659,5 @@ object MatchAssembler {
     /** Meciurile găsite în numele canalelor EVENT / PPV din playlist. */
     const val EVENT_PROVIDER = "playlist"
     private val SLOT_LEAD_MS = TimeUnit.HOURS.toMillis(1)
-    private val SLOT_UNTIMED_MS = TimeUnit.HOURS.toMillis(24)
+    private val SLOT_UNTIMED_MS = TimeUnit.HOURS.toMillis(38)
 }

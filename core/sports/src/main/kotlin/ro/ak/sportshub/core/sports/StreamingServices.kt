@@ -105,5 +105,27 @@ object StreamingServices {
         return if (w.dropLast(1).all { it in fillers }) last.toInt() else null
     }
 
-    const val MAX_CHANNELS = 12
+    private val ottSuffixes = setOf("online", "go", "player", "app", "connect", "xtra", "gratis", "plus")
+    private val ottExact = setOf(
+        "now", "now tv", "vix", "vix premium", "fawesome", "plex", "xumo play", "fanatiz",
+        "atp tennis tv", "ehf tv", "nba app", "nba league pass", "to be confirmed", "tba", "tbc",
+        "espn select", "espn unlimited", "nbagleague com", "antel tv internacional", "cymru football tv",
+        "youtube", "concacaf youtube", "fiba youtube",
+    )
+
+    /**
+     * Post anunțat care e doar o aplicație OTT / flux web fără canal TV linear în playlisturi
+     * („Digi Online”, „Prima Play”, „Orange TV Go”, „Sky Sports+ app”, „DAZN (Watch it live)”…).
+     */
+    fun isOttOnly(name: String): Boolean {
+        val base = words(StationNames.splitCountry(name).first).joinToString(" ")
+        if (base.isEmpty()) return true
+        if (base in ottExact) return true
+        if (base.endsWith(" youtube") || base.contains("watch it live") || base.contains("live ansehen") || base.contains("miralo en vivo")) return true
+        val tokens = base.split(' ')
+        if (tokens.size >= 2 && tokens.last() in ottSuffixes && base !in byForm) return true
+        return false
+    }
+
+    const val MAX_CHANNELS = 4
 }

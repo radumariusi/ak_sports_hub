@@ -25,10 +25,42 @@ class StationIndex(
         .filter { it.first.isNotEmpty() }
         .groupBy({ it.first }, { it.second to it.third })
 
+    /** Sportul unui canal (doar când numele canalului aparține clar unui singur sport), calculat o dată. */
+    private val channelSport: Map<String, Sport> = buildMap {
+        for (gk in groupKeys.distinct()) {
+            val core = " " + gk.substringAfter(':') + " "
+            detectChannelSport(core)?.let { put(gk, it) }
+        }
+    }
+
+    /** Canale de știri sportive sau televiziuni de club (nu dau meciuri live din competițiile mari). */
+    private val nonMatchKeys: Set<String> = buildSet {
+        for (gk in groupKeys.distinct()) {
+            val core = " " + gk.substringAfter(':') + " "
+            if (NON_MATCH_WORDS.any { core.contains(it) }) add(gk)
+        }
+    }
+
+    private val clubTvKeys: Set<String> = buildSet {
+        for (gk in groupKeys.distinct()) {
+            val core = " " + gk.substringAfter(':') + " "
+            if (CLUB_TV_WORDS.any { core.contains(it) }) add(gk)
+        }
+    }
+
+    /** Canalul [groupKey] e incompatibil ca sport / tip cu meciul din [matchSport]? (Nu blochează EPG / EVENT / CONFIRMED.) */
+    fun isIncompatible(groupKey: String, matchSport: Sport?, isFriendly: Boolean = false): Boolean {
+        if (groupKey in nonMatchKeys) return true
+        if (!isFriendly && groupKey in clubTvKeys) return true
+        val cs = channelSport[groupKey] ?: return false
+        return matchSport != null && cs != matchSport
+    }
+
     /**
-     * Cheile de grupare ale canalelor care sunt postul [station]. Se încearcă și numele din dicționarul
+     * Cheile de grupare ale canalelor care sunt postul exact [station]. Se încearcă și numele exacte din dicționarul
      * de posturi ([StationNames]: „BT Sport 1” = „TNT Sports 1”), iar țara scrisă la final
      * („Digi Sport 1 Romania”, „Sky Sports Main Event (UK)”) se folosește ca țară.
+     * Rețelele generice fără număr („DAZN”, „beIN Sports”) și aplicațiile OTT nu intră aici; vezi [findGeneric].
      */
     // Același post apare la sute de meciuri; rezultatul se ține minte (indexul se reface când se schimbă canalele).
     private val memo = java.util.concurrent.ConcurrentHashMap<Pair<String, String?>, List<String>>()
@@ -36,21 +68,58 @@ class StationIndex(
     fun find(station: TvStation): List<String> = memo.getOrPut(station.name to station.country) { lookup(station) }
 
     private fun lookup(station: TvStation): List<String> {
+        if (StreamingServices.isOttOnly(station.name)) return emptyList()
         val (name, suffixCountry) = StationNames.splitCountry(station.name)
+        // Rețeaua generică fără număr („DAZN”, „beIN Sports”) nu e un post exact („DAZN 1”), decât ESPN în SUA.
+        if (StationNames.isGenericNetwork(name) && !(compact(name) == "espn" && Countries.codes(station.country ?: suffixCountry).any { it in US_PREFIXES })) {
+            return emptyList()
+        }
         val out = LinkedHashSet<String>()
         for (variant in StationNames.variants(name)) {
             val parsed = ChannelNameParser.parse(variant)
             val core = parsed.groupKey.substringAfter(':')
-            val candidates = byKey[compact(core)] ?: continue
+            val compactCore = compact(core)
+            val candidates = byKey[compactCore] ?: continue
             val wanted = Countries.codes(station.country ?: suffixCountry) + listOfNotNull(parsed.country?.lowercase())
             if (wanted.isEmpty()) {
+                val distinctCountries = candidates.mapNotNull { it.first }.distinct()
+                if (distinctCountries.size > 1 && isGlobalBrand(compactCore)) continue
                 candidates.forEach { out += it.second }
             } else {
-                // Canalele fără țară în nume se potrivesc oricum; cele cu altă țară, nu.
-                candidates.filter { (c, _) -> c == null || c in wanted }.forEach { out += it.second }
+                val countryMatches = candidates.filter { (c, _) -> c in wanted }
+                if (countryMatches.isNotEmpty()) {
+                    countryMatches.forEach { out += it.second }
+                } else if (!isGlobalBrand(compactCore)) {
+                    // Canalele fără țară în nume se potrivesc doar pentru posturi specifice unei țări (nu beIN/DAZN/Eurosport).
+                    candidates.filter { (c, _) -> c == null }.forEach { out += it.second }
+                }
             }
         }
         return out.toList()
+    }
+
+    private val genericMemo = java.util.concurrent.ConcurrentHashMap<Pair<String, String?>, List<String>>()
+
+    /** Potriviri pe rețea generică fără număr („DAZN” → „DAZN 1”) sau brand global fără țară: presupuneri ([Confidence.STATION_GENERIC]). */
+    fun findGeneric(station: TvStation): List<String> = genericMemo.getOrPut(station.name to station.country) {
+        if (StreamingServices.isOttOnly(station.name)) return@getOrPut emptyList()
+        val (name, suffixCountry) = StationNames.splitCountry(station.name)
+        val wanted = Countries.codes(station.country ?: suffixCountry)
+        val out = LinkedHashSet<String>()
+        val targets = StationNames.genericFallbacks(name).ifEmpty {
+            if (wanted.isEmpty()) listOf(name) else emptyList()
+        }
+        for (variant in targets) {
+            val parsed = ChannelNameParser.parse(variant)
+            val compactCore = compact(parsed.groupKey.substringAfter(':'))
+            val candidates = byKey[compactCore] ?: continue
+            if (wanted.isEmpty()) {
+                candidates.forEach { out += it.second }
+            } else {
+                candidates.filter { (c, _) -> c == null || c in wanted }.forEach { out += it.second }
+            }
+        }
+        out.toList()
     }
 
     /** Canalele rețelelor de streaming ([StreamingServices]): rețea → (țară, cheia de grupare, numărul), după număr. */
@@ -89,6 +158,31 @@ class StationIndex(
     companion object {
         private val numbers = mapOf("one" to "1", "two" to "2", "three" to "3", "four" to "4", "five" to "5", "unu" to "1", "doi" to "2", "trei" to "3")
         private val dropped = setOf("tv", "channel", "the", "network")
+        private val US_PREFIXES = setOf("us", "usa")
+        private val GLOBAL_BRANDS = listOf("bein", "dazn", "eurosport", "foxsport", "espn", "canalplus", "sporttv", "arenasport", "novasport", "viaplay", "setanta", "elevensport", "supersport")
+
+        private fun isGlobalBrand(compactCore: String): Boolean = GLOBAL_BRANDS.any { compactCore.startsWith(it) }
+
+        private val NON_MATCH_WORDS = listOf(" news ", " stiri ", " betting ", " racingpost ")
+        private val CLUB_TV_WORDS = listOf(" mutv ", " lfc tv ", " lfctv ", " chelsea tv ", " real madrid tv ", " barca tv ", " arsenal tv ", " spurs tv ", " juventus tv ", " inter tv ", " milan tv ")
+
+        private fun detectChannelSport(paddedCore: String): Sport? = when {
+            paddedCore.contains(" f1 ") || paddedCore.contains(" formula 1 ") || paddedCore.contains(" motogp ") || paddedCore.contains(" moto gp ") || paddedCore.contains(" nascar ") || paddedCore.contains(" indycar ") -> Sport.MOTORSPORT
+            paddedCore.contains(" golf ") || paddedCore.contains(" pga ") -> Sport.GOLF
+            paddedCore.contains(" cricket ") -> Sport.CRICKET
+            paddedCore.contains(" tennis ") || paddedCore.contains(" tenis ") -> Sport.TENNIS
+            paddedCore.contains(" nfl ") -> Sport.AMERICAN_FOOTBALL
+            paddedCore.contains(" nba ") -> Sport.BASKETBALL
+            paddedCore.contains(" nhl ") -> Sport.ICE_HOCKEY
+            paddedCore.contains(" mlb ") -> Sport.BASEBALL
+            paddedCore.contains(" ufc ") || paddedCore.contains(" boxing ") -> Sport.FIGHTING
+            paddedCore.contains(" darts ") || paddedCore.contains(" pdc ") -> Sport.DARTS
+            paddedCore.contains(" snooker ") -> Sport.SNOOKER
+            paddedCore.contains(" football ") || paddedCore.contains(" fotbal ") || paddedCore.contains(" calcio ") ||
+                paddedCore.contains(" laliga ") || paddedCore.contains(" bundesliga ") || paddedCore.contains(" premier league ") ||
+                paddedCore.contains(" ligue 1 ") || paddedCore.contains(" foot ") -> Sport.FOOTBALL
+            else -> null
+        }
 
         private val keys = java.util.concurrent.ConcurrentHashMap<String, String>()
 

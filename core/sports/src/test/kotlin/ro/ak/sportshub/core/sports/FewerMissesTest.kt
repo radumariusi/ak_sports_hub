@@ -85,9 +85,7 @@ class FewerMissesTest {
             "uk:sky arena" to listOf(AiringCheck.Airing(s + 86_400_000, s + 90_000_000, "News", "News")),
         )
         val out = AiringCheck.adjust(m, found) { airing[it] }.associateBy { it.groupKey }
-        assertEquals(Confidence.ELSEWHERE, out.getValue("uk:sky main").confidence)
-        assertEquals("Snooker: UK Championship", out.getValue("uk:sky main").airing)
-        assertEquals(Confidence.STATION, out.getValue("uk:sky main").origin)
+        assertFalse("uk:sky main" in out)
         assertEquals(Confidence.RIGHTS, out.getValue("uk:tnt 1").confidence)
         assertEquals(Confidence.STATION, out.getValue("uk:sky football").confidence)
         assertEquals(Confidence.STATION, out.getValue("uk:sky arena").confidence)
@@ -104,7 +102,8 @@ class FewerMissesTest {
         val order = MatchSources.order(sources, isFavorite = false, prefs = ro.ak.sportshub.core.model.SourcePreferences())
         assertEquals(listOf("ro:digi", "uk:tnt", "uk:sky"), order.map { it.key })
         val sum = MatchSources.summary(sources)
-        assertEquals(2, sum.count)
+        // Când există sursă sigură (ro:digi), presupunerile (uk:tnt) nu mai umflă numărul.
+        assertEquals(1, sum.count)
         assertEquals(1, sum.sure)
     }
 

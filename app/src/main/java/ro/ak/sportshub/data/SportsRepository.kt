@@ -1436,10 +1436,11 @@ class SportsRepository(
         val zone = s.eventZoneId()
         // Numele canalelor EVENT se citesc o dată pe oră (nu la fiecare minut, pentru mii de canale).
         val hour = now / HOUR_MS
+        val usePrefixZone = s.eventZone.isBlank()
         val slots = if (!s.eventChannels) emptyList() else scan.events.map { c ->
-            val key = "${c.name}\u0000${c.groupName}\u0000$zone\u0000$hour"
+            val key = "${c.name}\u0000${c.groupName}\u0000$zone\u0000$usePrefixZone\u0000$hour"
             slotCache[c.id]?.takeIf { it.first == key }?.second
-                ?: EventChannels.parse(c.id, c.name, c.groupName, now, zone).also { slotCache[c.id] = key to it }
+                ?: EventChannels.parse(c.id, c.name, c.groupName, now, zone, usePrefixZone = usePrefixZone).also { slotCache[c.id] = key to it }
         }
         val activeSlots = slots.filter { it.home != null && (it.start == null || it.start in from until sourceEnd) }
         val assembled = MatchAssembler.assemble(events.filter { it.start in (from - WINDOW_BACK_MS)..until }, broadcasts, now, tv, activeSlots)
@@ -1465,7 +1466,10 @@ class SportsRepository(
             val followed = (near.followed + far?.followed.orEmpty()).distinctBy { it.programmeId }.filter { it.programmeId !in used }
             assembled + FollowedNames.matches(followed, names, now).filter { it.end > from && it.start < until }
         }
-        val slotChannels = activeSlots.map { it.channelId }.distinct().chunked(IN_CHUNK).flatMap { db.channels().byIds(it) }.associateBy { it.id }
+        val emptySlotIds = slots.filter { it.home == null }.map { it.channelId }.distinct()
+        val allSlotIds = (activeSlots.map { it.channelId } + emptySlotIds).distinct()
+        val slotChannels = allSlotIds.chunked(IN_CHUNK).flatMap { db.channels().byIds(it) }.associateBy { it.id }
+        val emptyEventKeys = emptySlotIds.mapNotNull { slotChannels[it]?.groupKey }.toSet()
         lap("asamblare (${matches.size} meciuri)")
 
         // Sursele sigure: canalele pe care EPG-ul arată meciul, cu toate variantele lor (alte calități ale aceluiași canal).
@@ -1504,11 +1508,12 @@ class SportsRepository(
                 .mapNotNull { epgChannels[it]?.groupKey }.toSet()
             val eventKeys = m.eventChannels.mapNotNull { slotChannels[it]?.groupKey }.toSet()
             val dedicatedKeys = DedicatedChannels.seriesOfMatch(m)?.let { scan.dedicated[it] }.orEmpty()
-            val found = BusyChannels.adjust(m, finder.find(m, epgKeys, eventKeys, dedicatedKeys, slotKeys - eventKeys), busy)
+            val found = BusyChannels.adjust(m, finder.find(m, epgKeys, eventKeys, dedicatedKeys, slotKeys - eventKeys, emptyEventKeys), busy)
             foundByMatch[m.id] = found
             found.forEach { allKeys += it.groupKey }
             if (m.status != MatchStatus.FINISHED) {
                 for (st in m.stations) {
+                    if (ro.ak.sportshub.core.sports.StreamingServices.isOttOnly(st.name)) continue
                     // Posturile din țări fără niciun canal al tău (lista LiveSoccerTV are 100+ țări) nu „lipsesc”.
                     val cc = ro.ak.sportshub.core.sports.Countries.codes(st.country)
                     if (cc.isNotEmpty() && myCountries.isNotEmpty() && cc.none { it in myCountries }) continue
@@ -1521,31 +1526,47 @@ class SportsRepository(
         val variants = allKeys.toList().chunked(IN_CHUNK).flatMap { db.channels().variants(it) }.groupBy { it.groupKey }
         lap("variante")
 
-        // Sursele nesigure (post anunțat, presupuneri) pe canale al căror EPG arată altceva la ora meciului coboară la final.
-        val airingByEpg = if (far == null) near.airing else near.airing + far.airing
-        if (airingByEpg.isNotEmpty()) {
-            val unsure = setOf(Confidence.STATION, Confidence.LEARNED, Confidence.DEDICATED, Confidence.RIGHTS)
-            val keysToCheck = foundByMatch.values.flatten().filter { !it.rejected && it.confidence in unsure }.map { it.groupKey }.toSet()
+        // Sursele nesigure și posturile anunțate pe canale al căror EPG arată altceva la ora meciului se elimină curat.
+        var airingByEpg: Map<Long, List<AiringCheck.Airing>> = if (far == null) near.airing else near.airing + far.airing
+        val unsure = setOf(Confidence.STATION, Confidence.STATION_GENERIC, Confidence.LEARNED, Confidence.DEDICATED, Confidence.RIGHTS)
+        val keysToCheck = foundByMatch.values.flatten().filter { !it.rejected && it.confidence in unsure }.map { it.groupKey }.toSet()
+        if (keysToCheck.isNotEmpty()) {
             val channelToKey = HashMap<Long, String>()
             keysToCheck.forEach { k -> variants[k].orEmpty().forEach { channelToKey[it.id] = k } }
             val epgOfKey = HashMap<String, MutableSet<Long>>()
-            epg.mapForChannels(channelToKey.keys).forEach { (ch, e) -> channelToKey[ch]?.let { epgOfKey.getOrPut(it) { HashSet() } += e } }
-            val airingOfKey = HashMap<String, List<AiringCheck.Airing>?>()
-            fun airingOf(key: String): List<AiringCheck.Airing>? = airingOfKey.getOrPut(key) {
-                val ids = epgOfKey[key] ?: return@getOrPut null
-                ids.flatMap { airingByEpg[it].orEmpty() }.takeIf { ids.any { id -> id in airingByEpg } }
+            val missingEpgIds = HashSet<Long>()
+            epg.mapForChannels(channelToKey.keys).forEach { (ch, e) ->
+                channelToKey[ch]?.let { epgOfKey.getOrPut(it) { HashSet() } += e }
+                if (e !in airingByEpg) missingEpgIds += e
             }
-            var moved = 0
-            for (m in matches) {
-                if (m.status == MatchStatus.FINISHED) continue
-                val before = foundByMatch.getValue(m.id)
-                val after = AiringCheck.adjust(m, before, ::airingOf)
-                if (after !== before) {
-                    moved += after.indices.count { after[it].confidence != before[it].confidence }
-                    foundByMatch[m.id] = after
+            // Canalele generaliste (BBC, ITV, CBS, FOX, TV8...) nu erau în sportEpg: citim EPG-ul doar pentru candidatele prezente.
+            if (missingEpgIds.isNotEmpty()) {
+                val extraAiring = HashMap<Long, MutableList<AiringCheck.Airing>>()
+                for (r in epg.programmesOn(missingEpgIds, near.from, near.until)) {
+                    val head = r.descriptionHead?.lineSequence()?.firstOrNull()?.take(80)
+                    val text = listOfNotNull(r.title, r.subtitle, head).joinToString(" ")
+                    extraAiring.getOrPut(r.epgChannelId) { ArrayList() } += AiringCheck.Airing(r.start, r.stop, r.title, text)
                 }
+                if (extraAiring.isNotEmpty()) airingByEpg = airingByEpg + extraAiring
             }
-            lap("verificare EPG ($moved surse arată altceva)")
+            if (airingByEpg.isNotEmpty()) {
+                val airingOfKey = HashMap<String, List<AiringCheck.Airing>?>()
+                fun airingOf(key: String): List<AiringCheck.Airing>? = airingOfKey.getOrPut(key) {
+                    val ids = epgOfKey[key] ?: return@getOrPut null
+                    ids.flatMap { airingByEpg[it].orEmpty() }.takeIf { ids.any { id -> id in airingByEpg } }
+                }
+                var dropped = 0
+                for (m in matches) {
+                    if (m.start < near.from || m.start >= near.until) continue
+                    val before = foundByMatch.getValue(m.id)
+                    val after = AiringCheck.adjust(m, before, ::airingOf)
+                    if (after !== before) {
+                        dropped += before.size - after.size
+                        foundByMatch[m.id] = after
+                    }
+                }
+                lap("verificare EPG ($dropped surse excluse)")
+            }
         }
 
         // EPG-ul găsit pe o variantă se dă tuturor variantelor canalului (același nume, alt playlist sau altă țară).
@@ -1579,10 +1600,8 @@ class SportsRepository(
                 // Limba: corecția ta, altfel limba pistelor audio văzută la redare (C2), altfel playlistul.
                 val lang = effectiveLanguage(c.playlistId, c.name, c.language, played, variantState)
                 val other = if (f.confidence == Confidence.EPG && !f.rejected) elsewhere(m, c) else null
-                sources += if (other != null) {
-                    MatchSource(c, c.groupKey, lang, quality, Confidence.ELSEWHERE, f.station, f.rejected, f.origin, other)
-                } else {
-                    MatchSource(c, c.groupKey, lang, quality, f.confidence, f.station, f.rejected, f.origin, f.airing)
+                if (other == null) {
+                    sources += MatchSource(c, c.groupKey, lang, quality, f.confidence, f.station, f.rejected, f.origin, f.airing)
                 }
             }
             val unique = sources.distinctBy { it.channel.id }
@@ -1961,7 +1980,7 @@ class SportsRepository(
         const val HOUR_MS = 3_600_000L
 
         /** Se mărește când se schimbă calculul: lista salvată se recalculează la prima pornire. */
-        const val INPUTS_VERSION = 9
+        const val INPUTS_VERSION = 10
         private const val LIVE_SCORES_MS = 60_000L
         private const val LIVE_CHECK_MS = 4 * 60 * 60_000L
         private const val LIVE_SCORES_MAX_LEAGUES = 8
@@ -1970,7 +1989,7 @@ class SportsRepository(
         val SOURCE_ONLY_PROVIDERS = setOf(MatchAssembler.EPG_PROVIDER, MatchAssembler.EVENT_PROVIDER, FutbolEnLaTv.PROVIDER, LiveFootballOnTv.PROVIDER)
 
         /** Se mărește când se schimbă clasificarea canalelor după nume. */
-        const val NAMES_VERSION = 1
+        const val NAMES_VERSION = 2
         const val MAX_EXTRACT_CACHE = 300_000
         val WINDOW_AHEAD_MS = TimeUnit.DAYS.toMillis(9)
         const val IN_CHUNK = 500

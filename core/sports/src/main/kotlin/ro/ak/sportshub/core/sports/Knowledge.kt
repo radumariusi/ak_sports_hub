@@ -156,7 +156,7 @@ data class SportsKnowledge(
         val comp = match.competition?.let { Sport.fold(it) }?.takeIf { it.isNotEmpty() }
         val station = source?.station?.let { StationIndex.compact(StationNames.splitCountry(it).first) }?.takeIf { it.isNotEmpty() }
         when (source?.origin) {
-            Confidence.STATION -> if (station != null) {
+            Confidence.STATION, Confidence.STATION_GENERIC -> if (station != null) {
                 val pair = "$station|$groupKey"
                 k = if (verdict == Verdict.CONFIRMED) {
                     k.copy(stationAliases = k.stationAliases.plusTo(station, groupKey), stationBlocks = k.stationBlocks - pair)
@@ -249,14 +249,16 @@ class SourceFinder(private val index: StationIndex, private val knowledge: Sport
      * @param epgKeys canalele al căror EPG arată meciul.
      * @param eventKeys canalele EVENT / PPV care au meciul în nume.
      * @param dedicatedKeys canalele dedicate competiției meciului ([DedicatedChannels]).
+     * @param otherEventKeys canalele EVENT / PPV care au acum în nume alt meci.
+     * @param emptyEventKeys canalele EVENT / PPV care sunt explicit goale acum („No Event”, „Peacock 05” fără meci).
      */
     fun find(
         match: Match,
         epgKeys: Collection<String>,
         eventKeys: Collection<String> = emptyList(),
         dedicatedKeys: Collection<String> = emptyList(),
-        /** Canalele EVENT / PPV care au acum în nume alt meci: nu sunt presupuneri pentru meciul ăsta. */
         otherEventKeys: Set<String> = emptySet(),
+        emptyEventKeys: Set<String> = emptySet(),
     ): List<FoundSource> {
         val found = LinkedHashMap<String, FoundSource>()
         fun add(key: String, confidence: Confidence, station: String? = null) {
@@ -267,25 +269,43 @@ class SourceFinder(private val index: StationIndex, private val knowledge: Sport
         epgKeys.forEach { add(it, Confidence.EPG) }
         eventKeys.forEach { add(it, Confidence.EVENT) }
 
+        val friendly = match.competition?.let { Sport.fold(it).contains("friendly") } == true
+        fun compatible(key: String) = !index.isIncompatible(key, match.sport, friendly)
+
+        // Țările pentru care un furnizor real a anunțat deja posturi exacte (pentru ele nu mai injectăm PresetRights).
+        val announcedCountries = HashSet<String>()
         for (st in match.stations) {
             val compact = StationIndex.stationKey(st.name)
-            val keys = knowledge.stationAliases[compact].orEmpty() + index.find(st)
-            keys.filter { "$compact|$it" !in knowledge.stationBlocks }.forEach { add(it, Confidence.STATION, st.name) }
+            val exact = (knowledge.stationAliases[compact].orEmpty() + index.find(st))
+                .filter { "$compact|$it" !in knowledge.stationBlocks && compatible(it) }
+            if (exact.isNotEmpty()) {
+                val cc = Countries.codes(st.country ?: StationNames.splitCountry(st.name).second)
+                announcedCountries += cc
+                exact.forEach { add(it, Confidence.STATION, st.name) }
+                continue
+            }
+            // Rețea generică fără număr („DAZN”, „beIN Sports”): doar presupunere, nu sursă exactă.
+            index.findGeneric(st)
+                .filter { "$compact|$it" !in knowledge.stationBlocks && compatible(it) }
+                .forEach { add(it, Confidence.STATION_GENERIC, st.name) }
         }
-        // Rețelele de streaming (Peacock, Max, Fubo, Stan…): canalele lor numerotate din playlist, presupuse.
+        // Rețelele de streaming (Peacock, Max, Fubo, Stan…): doar canale care nu sunt goale sau pe alt meci.
+        val blockedSlots = otherEventKeys + emptyEventKeys
         for (st in match.stations) {
             val compact = StationIndex.stationKey(st.name)
             index.streamingChannels(st)
-                .filter { it !in otherEventKeys && "$compact|$it" !in knowledge.stationBlocks }
+                .filter { it !in blockedSlots && "$compact|$it" !in knowledge.stationBlocks && compatible(it) }
                 .forEach { add(it, Confidence.DEDICATED, st.name) }
         }
 
         val comp = match.competition?.let { Sport.fold(it) }?.takeIf { it.isNotEmpty() }
-        dedicatedKeys.filter { comp == null || "$comp|$it" !in knowledge.rightsBlocks }.forEach { add(it, Confidence.DEDICATED) }
+        dedicatedKeys.filter { (comp == null || "$comp|$it" !in knowledge.rightsBlocks) && compatible(it) }
+            .forEach { add(it, Confidence.DEDICATED) }
         if (comp != null) {
-            knowledge.learnedRights[comp].orEmpty().forEach { add(it, Confidence.LEARNED) }
+            knowledge.learnedRights[comp].orEmpty().filter(::compatible).forEach { add(it, Confidence.LEARNED) }
             for ((rule, station, key) in rightsFor(match.competition.orEmpty())) {
-                if (!rule.appliesToMatch(match)) continue
+                if (!rule.appliesToMatch(match) || !compatible(key)) continue
+                if (rule.preset && rule.country != null && Countries.codes(rule.country).any { it in announcedCountries }) continue
                 if ("$comp|$key" !in knowledge.rightsBlocks) add(key, Confidence.RIGHTS, station)
             }
         }
@@ -322,31 +342,33 @@ object BusyChannels {
     /** Momentul verificat: puțin după start (emisiunea de dinainte se poate termina cu câteva minute întârziere). */
     private val CHECK_AFTER_START_MS = java.util.concurrent.TimeUnit.MINUTES.toMillis(10)
 
-    private val guesses = setOf(Confidence.STATION, Confidence.LEARNED, Confidence.DEDICATED, Confidence.RIGHTS)
+    private val guesses = setOf(Confidence.STATION, Confidence.STATION_GENERIC, Confidence.LEARNED, Confidence.DEDICATED, Confidence.RIGHTS)
 
-    /** [busy]: cheia de grupare a canalului → meciurile din EPG-ul lui. */
+    /**
+     * [busy]: cheia de grupare a canalului → meciurile din EPG-ul lui.
+     * Dacă EPG-ul canalului arată alt meci la ora meciului nostru, sursa este eliminată complet.
+     */
     fun adjust(match: Match, found: List<FoundSource>, busy: Map<String, List<Slot>>): List<FoundSource> {
         if (busy.isEmpty()) return found
         val at = match.start + CHECK_AFTER_START_MS
-        return found.mapNotNull { f ->
+        return mapNotNullBusy(match, found, busy, at)
+    }
+
+    private fun mapNotNullBusy(match: Match, found: List<FoundSource>, busy: Map<String, List<Slot>>, at: Long): List<FoundSource> =
+        found.mapNotNull { f ->
             if (f.rejected || f.confidence !in guesses) return@mapNotNull f
             val slots = busy[f.groupKey] ?: return@mapNotNull f
             if (slots.any { it.matchId == match.id }) return@mapNotNull f
             val other = slots.any { at >= it.start && at < it.stop }
-            when {
-                !other -> f
-                f.confidence == Confidence.STATION -> f.copy(confidence = Confidence.RIGHTS)
-                else -> null
-            }
+            if (other) null else f
         }
-    }
 }
 
 /**
- * Verificarea în EPG a surselor nesigure: un post anunțat sau o presupunere pe un canal care are EPG la ora meciului,
- * dar emisiunea de atunci nu pomenește nicio echipă și nici competiția („Știri”, „Snooker”, „NFL: Chiefs v Bills”),
- * transmite altceva. Sursa coboară la final ([Confidence.ELSEWHERE]), cu titlul emisiunii; nu dispare.
- * Un canal fără EPG la ora aceea, sau cu un titlu generic („Live: Football”), rămâne cum era.
+ * Verificarea agresivă în EPG a surselor nesigure și anunțate: dacă un canal are EPG activ la ora meciului,
+ * dar arată o emisiune non-meci (știri, reluare, rezumat, studio, alt sport) sau alt eveniment fără echipele
+ * meciului („LaLiga: Betis vs Sevilla” când căutăm „Real Madrid vs Barcelona”), sursa se elimină complet.
+ * Un canal fără EPG la ora aceea sau cu un titlu pur generic („Live: Football”, „TBA”, „Premier League Live”) rămâne.
  */
 object AiringCheck {
 
@@ -355,16 +377,28 @@ object AiringCheck {
 
     private val CHECK_AFTER_START_MS = java.util.concurrent.TimeUnit.MINUTES.toMillis(10)
 
-    private val checked = setOf(Confidence.STATION, Confidence.LEARNED, Confidence.DEDICATED, Confidence.RIGHTS)
+    private val checked = setOf(Confidence.STATION, Confidence.STATION_GENERIC, Confidence.LEARNED, Confidence.DEDICATED, Confidence.RIGHTS)
 
     /** Cuvinte care nu spun ce meci e: un titlu doar din ele e generic. */
     private val generic = setOf(
-        "live", "direct", "en", "vivo", "in", "diretta", "directo", "ao", "vivo", "football", "fotbal", "soccer", "futbol",
+        "live", "direct", "en", "vivo", "in", "diretta", "directo", "ao", "football", "fotbal", "soccer", "futbol",
         "fussball", "calcio", "voetbal", "sport", "sports", "match", "meci", "game", "tbc", "tba", "tbd", "programme",
-        "program", "event", "eveniment", "coverage", "transmisiune", "the", "of", "and", "si", "v", "vs",
+        "program", "event", "eveniment", "coverage", "transmisiune", "the", "of", "and", "si", "v", "vs", "hd", "uhd",
+        "4k", "fhd", "on", "sky", "tnt", "bt", "digi", "prima", "dazn", "bein", "espn", "eurosport", "canal", "plus",
+        "1", "2", "3", "4", "5", "matchday", "football", "basketball", "baschet", "tennis", "tenis", "hockey", "hochei",
     )
 
-    /** Cuvintele din competiție care nu o deosebesc de altele. */
+    /** Cuvinte din titlul EPG care indică sigur o emisiune/reluare, nu transmisiune live a meciului. */
+    private val nonMatchProgramWords = setOf(
+        "replay", "reluare", "rezumat", "highlights", "highlight", "best", "magazin", "magazine", "preview", "review",
+        "studio", "analysis", "analiza", "stiri", "news", "talk", "show", "goals", "goluri", "classic", "clasic",
+        "documentar", "documentary", "repeat", "delayed", "deferred", "inregistrare", "replica", "differita", "sintesi",
+        "repeticion", "diferido", "resumen", "rediffusion", "differe", "resume", "wiederholung", "zusammenfassung",
+        "aufzeichnung", "reprise", "resumo", "powtorka", "retransmisja", "skrot", "prematch", "postmatch", "countdown",
+        "reaction", "debrief", "condensed", "recap", "rewind", "motd", "flashback", "inside", "weekly", "roundup",
+    )
+
+    /** Cuvintele din competiție care pot apărea într-un titlu generic de competiție („Premier League Live”). */
     private val genericCompetition = setOf(
         "league", "liga", "cup", "cupa", "copa", "coppa", "coupe", "pokal", "division", "serie", "premier", "first", "second",
         "super", "superliga", "championship", "national", "nationala", "uefa", "fifa", "football", "fotbal", "women", "men",
@@ -378,21 +412,33 @@ object AiringCheck {
     fun adjust(match: Match, found: List<FoundSource>, airing: (String) -> List<Airing>?): List<FoundSource> {
         if (found.none { !it.rejected && it.confidence in checked }) return found
         val at = match.start + CHECK_AFTER_START_MS
-        val teamTokens = (TeamNames.parts(match.home).longTokens + if (match.away.isBlank()) emptyList() else TeamNames.parts(match.away).longTokens)
-            .filter { it !in generic }.toSet()
-        val compTokens = match.competition?.let { words(it) }.orEmpty().filter { it.length >= 4 && it !in genericCompetition }.toSet()
-        return found.map { f ->
-            if (f.rejected || f.confidence !in checked) return@map f
-            val list = airing(f.groupKey) ?: return@map f
+        val teamTokens = buildSet {
+            if (match.away.isBlank()) {
+                addAll(EventNames.significant(match.home))
+            } else {
+                addAll(TeamNames.parts(match.home).longTokens)
+                addAll(TeamNames.parts(match.away).longTokens)
+                TeamNames.parts(match.home).core.filter { it.length >= 3 }.forEach(::add)
+                TeamNames.parts(match.away).core.filter { it.length >= 3 }.forEach(::add)
+            }
+            removeAll(generic)
+        }
+        val compTokens = match.competition?.let { words(it) }.orEmpty().filter { it.length >= 3 && it !in genericCompetition }.toSet()
+        return found.mapNotNull { f ->
+            if (f.rejected || f.confidence !in checked) return@mapNotNull f
+            val list = airing(f.groupKey) ?: return@mapNotNull f
             val now = list.filter { at >= it.start && at < it.stop }
-            if (now.isEmpty()) return@map f
-            // Toate emisiunile de atunci (canalul poate avea mai multe EPG-uri) trebuie să arate altceva.
+            if (now.isEmpty()) return@mapNotNull f
+            // Cel puțin o emisiune activă din EPG-ul canalului trebuie să se potrivească (meciul nostru sau slot pur generic).
             val fits = now.any { a ->
                 val w = words(a.text)
-                teamTokens.any { it in w } || compTokens.any { it in w } || (w - generic).isEmpty()
+                val titleW = words(a.title)
+                if (titleW.any { it in nonMatchProgramWords }) return@any false
+                if (teamTokens.any { it in w }) return@any true
+                // Fără echipe: acceptăm doar titluri pur generice („Live Football”, „TBA”, „LaLiga Live”), NU alt meci sau alt sport!
+                (w - generic - compTokens).isEmpty()
             }
-            if (fits) return@map f
-            f.copy(confidence = Confidence.ELSEWHERE, airing = now.first().title)
+            if (fits) f else null
         }
     }
 }

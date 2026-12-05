@@ -40,9 +40,12 @@ object EventChannels {
     private val markers = listOf(
         "event", "events", "evento", "eventos", "eveniment", "evenimente", "ppv", "pay per view", "live event", "live events",
         "league pass", "game pass", "nfl sunday ticket", "sunday ticket", "nfl redzone", "espn+", "espn plus", "fight pass",
-        "mls season pass", "mlb tv", "mlb extra innings", "nhl center ice", "nba league pass", "dazn ppv", "flosports", "flo sports",
-        "peacock", "paramount+", "tsn+", "sportsnet+", "fanatiz", "f1 tv", "uefa tv", "match center", "matchcenter",
-        "backup event", "live sports", "sports events", "fixtures",
+        "mls season pass", "mlb tv", "mlb extra innings", "nhl center ice", "nba league pass", "dazn ppv", "dazn event",
+        "dazn events", "flosports", "flo sports", "peacock", "paramount+", "tsn+", "sportsnet+", "fanatiz", "f1 tv",
+        "uefa tv", "match center", "matchcenter", "backup event", "live sports", "sports events", "fixtures",
+        "hub premier", "astro", "supersport", "optus", "sky sports+", "sky sport+", "sky+", "tnt sports+", "red button",
+        "box office", "efl", "spfl", "viaplay", "setanta", "kayo", "matchday", "special event", "special events",
+        "extra event", "vip event", "football ppv", "soccer ppv", "ufc ppv", "boxing ppv", "live match", "live matches",
     )
 
     /** Numele unui canal gol („No event”, „Off air”, „TBA”). */
@@ -51,7 +54,8 @@ object EventChannels {
         "nothing scheduled", "not live", "fara eveniment", "sin evento", "stay tuned", "standby", "test",
     )
 
-    private val strongSeparator = Regex("""\s+(?i:vs\.?|v\.?|x)\s+|\s+@\s+""")
+    private val strongSeparator = Regex("""\s+(?i:vs\.?|v\.?|x)\s+|\s+@\s+|\s+×\s+""")
+    private val dashOrSlashSeparator = Regex("""\s+[-–—/]\s+""")
     private val colonTime = Regex("""(?<![\d:])([01]?\d|2[0-3])[:hH]([0-5]\d)(?:\s*([apAP])\.?[mM]\.?)?(?![\d:])""")
     private val dotTime = Regex("""(?<![\d.:/])([01]?\d|2[0-3])\.([0-5]\d)(?:\s*([apAP])\.?[mM]\.?)?(?![\d.:/])""")
     private val ampmTime = Regex("""(?<![\d:])(1[0-2]|0?[1-9])\s*([ap])\.?m\.?(?![a-z])""", RegexOption.IGNORE_CASE)
@@ -77,14 +81,28 @@ object EventChannels {
         "cet" to "Europe/Paris", "cest" to "Europe/Paris", "eet" to "Europe/Bucharest", "eest" to "Europe/Bucharest",
         "ro" to "Europe/Bucharest", "utc" to "UTC", "aest" to "Australia/Sydney", "aedt" to "Australia/Sydney",
     )
+
+    /** Fusul implicit al țării din prefixul canalului sau al grupului („UK:” → Londra, „US:” → New York). */
+    private val prefixZones = mapOf(
+        "uk" to "Europe/London", "gb" to "Europe/London", "en" to "Europe/London", "ie" to "Europe/London", "irl" to "Europe/London",
+        "us" to "America/New_York", "usa" to "America/New_York", "ca" to "America/Toronto",
+        "es" to "Europe/Madrid", "de" to "Europe/Berlin", "ger" to "Europe/Berlin",
+        "fr" to "Europe/Paris", "it" to "Europe/Rome", "nl" to "Europe/Amsterdam",
+        "pt" to "Europe/Lisbon", "be" to "Europe/Brussels", "at" to "Europe/Vienna",
+        "ch" to "Europe/Zurich", "pl" to "Europe/Warsaw", "ro" to "Europe/Bucharest",
+        "gr" to "Europe/Athens", "tr" to "Europe/Istanbul", "au" to "Australia/Sydney",
+    )
+
     private val zoneAfter = Regex("""^\s*\(?\s*(${zones.keys.joinToString("|")})\b\s*\)?""", RegexOption.IGNORE_CASE)
-    private val countryPrefix = Regex("""^\s*[|\[(]?\s*[A-Za-z]{2,3}\s*[|\]):]\s*(?=\S)""")
+    private val countryPrefix = Regex("""^\s*[|\[(]?\s*([A-Za-z]{2,3})\s*(?:[|\]):]|-\s+)""")
     private val slotLabel = Regex("""^(.*?(?:\b\d{1,3}\b|\b[a-z]+\+))\s*[:|\-–—]\s*(.*\p{L}.*)$""", RegexOption.IGNORE_CASE)
+    private val prefixMarkerLabel = Regex("""^\s*([A-Za-z0-9+\s]{2,32}?)\s*[:|\-–—]\s*(.*\p{L}.*)$""")
     private val contextSplit = Regex("""\s*[:|]\s+""")
     private val shortNumber = Regex("""\b\d{1,3}\b""")
     private val spaces = Regex("""\s+""")
     private val brackets = Regex("""[()\[\]{}]""")
-    private val markerLabel = Regex("""^\s*((?:\S+\s+){0,3}?(?:event|events|ppv|pass|ticket)\s*\d{0,3})\s+(.+)$""", RegexOption.IGNORE_CASE)
+    private val qualityNoise = Regex("""(?i)\b(4k|uhd|2160p?|fhd|full\s*hd|1080[pi]?|hd|720p?|sd|hevc|h\.?26[45]|\d{2,3}\s*fps|raw|vip|backup|multi\s*audio|live|direct|ppv)\b""")
+    private val markerLabel = Regex("""^\s*((?:\S+\s+){0,3}?(?:event|events|ppv|pass|ticket|premier|red\s*button|box\s*office)\s*\d{0,3})\s+(.+)$""", RegexOption.IGNORE_CASE)
     private val leadingNumber = Regex("""^\s*(?:#|no\.?\s*)?\d{1,3}\s*[:|\-–—.]\s*""")
 
     /** Canalul pare unul de eveniment, după nume sau după grup. */
@@ -94,8 +112,9 @@ object EventChannels {
         val g = " " + Sport.fold(group.orEmpty()) + " "
         val plusName = name.lowercase()
         if (markers.any { m -> markerIn(m, n, plusName) || markerIn(m, g, group.orEmpty().lowercase()) }) return true
-        // Fără marcaj: un nume cu „A vs B” și o oră e tot un canal de eveniment.
-        return strongSeparator.containsMatchIn(name) && (colonTime.containsMatchIn(name) || ampmTime.containsMatchIn(name))
+        // Fără marcaj: un nume cu „A vs B” și o oră (sau dintr-un grup de sport) e tot un canal de eveniment.
+        return strongSeparator.containsMatchIn(name) &&
+            (colonTime.containsMatchIn(name) || ampmTime.containsMatchIn(name) || SportChannels.isSport("", group))
     }
 
     /** Marcajele normalizate o singură dată (sunt verificate pentru fiecare canal). */
@@ -105,16 +124,24 @@ object EventChannels {
         if (marker.endsWith("+")) lower.contains(marker) else folded.contains(foldedMarkers.getValue(marker))
 
     /**
-     * Citește numele canalului [name] (grupul [group]). Orele fără fus se citesc în [zone]; fără dată, ziua e
+     * Citește numele canalului [name] (grupul [group]). Orele fără fus se citesc în fusul prefixului de țară
+     * (când [usePrefixZone] e true și prefixul e o țară știută), altfel în [zone]; fără dată, ziua e
      * cea mai apropiată în care ora nu e trecută de mai mult de 6 ore față de [now].
      */
-    fun parse(channelId: Long, name: String, group: String?, now: Long, zone: ZoneId): EventSlot {
+    fun parse(channelId: Long, name: String, group: String?, now: Long, zone: ZoneId, usePrefixZone: Boolean = true): EventSlot {
         var text = name.trim()
-        countryPrefix.find(text)?.let { text = text.substring(it.range.last + 1) }
+        var prefixCountry: String? = null
+        countryPrefix.find(text)?.let {
+            prefixCountry = it.groupValues[1].lowercase()
+            text = text.substring(it.range.last + 1)
+        }
+        if (prefixCountry == null && !group.isNullOrBlank()) {
+            countryPrefix.find(group)?.let { prefixCountry = it.groupValues[1].lowercase() }
+        }
 
         // Ora (și fusul de după ea): „20:45”, „20h45”, „7:30 PM”, „8PM”, apoi „20.45” dacă nu e alta.
         var time: LocalTime? = null
-        var timeZone = zone
+        var timeZone = if (usePrefixZone) prefixZones[prefixCountry]?.let(ZoneId::of) ?: zone else zone
         val colon = colonTime.find(text) ?: dotTime.find(text)
         val ampm = if (colon == null) ampmTime.find(text) else null
         val t = colon ?: ampm
@@ -156,12 +183,19 @@ object EventChannels {
                 if (date != null) text = text.removeRange(d.range)
             }
         }
-        // Eticheta canalului („EVENT 03”, „NBA League Pass 3”, „ESPN+”) stă înaintea primului „:” sau „|”.
+        // Eticheta canalului („EVENT 03”, „PPV |”, „NBA League Pass 3”, „ESPN+”) stă înaintea primului „:” sau „|”.
         var label: String? = null
         slotLabel.find(text)?.let { m ->
             val left = m.groupValues[1].trim()
-            if (left.length <= 40 && (isLabel(left) || !strongSeparator.containsMatchIn(left))) {
+            if (left.length <= 40 && (isLabel(left) || (!strongSeparator.containsMatchIn(left) && !dashOrSlashSeparator.containsMatchIn(left)))) {
                 label = left
+                text = m.groupValues[2]
+            }
+        }
+        if (label == null) {
+            val m = prefixMarkerLabel.find(text)
+            if (m != null && isLabel(m.groupValues[1])) {
+                label = m.groupValues[1].trim()
                 text = m.groupValues[2]
             }
         }
@@ -176,9 +210,16 @@ object EventChannels {
         text = text.replace(leadingNumber, "")
         text = cleanup(text)
 
-        val start = time?.let { tm ->
-            val d = date ?: pickDay(tm, timeZone, now)
-            d.atTime(tm).atZone(timeZone).toInstant().toEpochMilli()
+        val start = when {
+            time != null -> {
+                val d = date ?: pickDay(time, timeZone, now)
+                d.atTime(time).atZone(timeZone).toInstant().toEpochMilli()
+            }
+            date != null && date!!.isBefore(today.minusDays(1)) -> {
+                // Canal cu dată veche în titlu fără oră („10/11 Arsenal vs Chelsea”): expirată.
+                date!!.atTime(12, 0).atZone(timeZone).toInstant().toEpochMilli()
+            }
+            else -> null
         }
 
         val placeholder = text.isEmpty() || text.none { it.isLetter() } || isPlaceholder(text) || isLabel(text)
@@ -186,7 +227,8 @@ object EventChannels {
             return EventSlot(channelId, name, group, null, null, null, Sport.detect(label, group), competition(label), start)
         }
 
-        val sep = strongSeparator.find(text)
+        val hasEventMarker = label != null || hasMarkerInText(name, group)
+        val sep = strongSeparator.find(text) ?: if (hasEventMarker) dashOrSlashSeparator.find(text) else null
         var home: String = text
         var away: String? = null
         var context: String? = null
@@ -194,8 +236,8 @@ object EventChannels {
             // „UFC 310: Pantoja vs Asakura”: ce e înainte de „:” e competiția, nu echipa.
             val left = text.substring(0, sep.range.first).split(contextSplit)
             context = left.dropLast(1).joinToString(" ").trim().ifEmpty { null }
-            val a = cleanup(left.last())
-            val b = cleanup(text.substring(sep.range.last + 1).split(contextSplit).first())
+            val a = cleanTeam(left.last())
+            val b = cleanTeam(text.substring(sep.range.last + 1).split(contextSplit).first())
             if (a.any { it.isLetter() } && b.any { it.isLetter() }) {
                 val reversed = sep.value.trim() == "@"
                 home = if (reversed) b else a
@@ -203,7 +245,7 @@ object EventChannels {
             }
         }
         val sport = Sport.detect(label, text) ?: Sport.detect(group)
-        if (away == null) home = text.split(contextSplit).joinToString(" - ")
+        if (away == null) home = cleanTeam(text.split(contextSplit).joinToString(" - "))
         return EventSlot(
             channelId = channelId,
             channelName = name,
@@ -216,6 +258,16 @@ object EventChannels {
             start = start,
         )
     }
+
+    private fun hasMarkerInText(name: String, group: String?): Boolean {
+        val n = (" " + Sport.fold(name) + " ").replace(" main event ", " ")
+        val g = " " + Sport.fold(group.orEmpty()) + " "
+        val plusName = name.lowercase()
+        return markers.any { m -> markerIn(m, n, plusName) || markerIn(m, g, group.orEmpty().lowercase()) }
+    }
+
+    private fun cleanTeam(text: String): String =
+        cleanup(text.replace(qualityNoise, " "))
 
     /** Eticheta canalului nu e un eveniment: doar marcajul, numărul și numele serviciului. */
     private fun isLabel(text: String): Boolean {

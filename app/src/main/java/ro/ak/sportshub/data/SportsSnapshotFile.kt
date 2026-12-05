@@ -289,7 +289,7 @@ class SportsSnapshotFile(private val file: File) {
 
     companion object {
         /** Se mărește la orice schimbare de format: fișierul vechi se ignoră și lista se calculează din nou. */
-        private const val VERSION = 2
+        private const val VERSION = 3
         private const val MAX_UTF = 20_000
         private const val DESCRIPTION_CHARS = 300
         private val QUALITIES = Quality.entries
