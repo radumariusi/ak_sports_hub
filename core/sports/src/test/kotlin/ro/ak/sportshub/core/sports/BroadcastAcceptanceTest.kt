@@ -78,7 +78,7 @@ class BroadcastAcceptanceTest {
         }
 
         assertEquals("Digi Sport 1 [RO] · 3 variante · De la 21:45 (21:45–23:45)", formattedHeader)
-        assertEquals("Digi Sport 1 [RO] · 3 variante · De la 21:45 (21:45–23:45)", group.headerText)
+        assertEquals("Digi Sport 1 [RO] · 3 variante · De la 21:45 (21:45–23:45)", group.headerText(bucharestZone))
     }
 
     @Test
@@ -453,7 +453,7 @@ class BroadcastAcceptanceTest {
         assertEquals("Digi Sport 1", mainStation.stationName)
         assertEquals("RO", mainStation.country)
         assertEquals(1, mainStation.variants.size)
-        assertEquals("Digi Sport 1 [RO] · 1 variantă · De la 21:45 (21:45–23:45)", mainStation.headerText)
+        assertEquals("Digi Sport 1 [RO] · 1 variantă · De la 21:45 (21:45–23:45)", mainStation.headerText(bucharestZone))
 
         // Verificare 2: confirmedPpv contine strict evenimentul PPV confirmat
         assertEquals(1, structured.confirmedPpv.size)
