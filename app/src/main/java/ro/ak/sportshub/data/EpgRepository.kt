@@ -198,12 +198,14 @@ class EpgRepository(
         }
         // Nicio sursă nouă: potrivirea se verifică (canalele se pot fi schimbat), dar se scrie doar dacă diferă.
         if (!parsedAny) rematch(sources, channels)
-        dao.deleteEndedBefore(now - TimeUnit.HOURS.toMillis(policy.hoursBack.toLong()))
-        // Scrierile mari lasă fișierul -wal la mărimea lor (sute de MB); după încărcare se golește.
-        if (parsedAny) checkpoint()
+        val keepBefore = now - TimeUnit.HOURS.toMillis(policy.hoursBack.coerceIn(6, 12).toLong())
+        dao.deleteEndedBefore(keepBefore)
+        dao.deleteUnmappedProgrammes()
+        // Scrierile mari lasă fișierul -wal la mărimea lor (sute de MB); după încărcare se golește întotdeauna.
+        checkpoint()
     }
 
-    private fun checkpoint() {
+    fun checkpoint() {
         runCatching {
             epgDb.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
         }
@@ -392,7 +394,7 @@ class EpgRepository(
                 stop = programme.stop ?: 0,
                 title = programme.title,
                 subtitle = programme.subtitle,
-                description = programme.description,
+                description = programme.description?.trim()?.take(200)?.ifBlank { null },
                 category = programme.category,
             )
             report.count("emisiuni", ++programmes)

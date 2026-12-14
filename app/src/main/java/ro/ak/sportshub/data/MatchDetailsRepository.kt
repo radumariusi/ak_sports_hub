@@ -723,10 +723,40 @@ class MatchDetailsRepository(
         }
     }
 
-    /** Fișierele mai vechi de câteva zile se șterg. */
-    private fun cleanup() {
-        val limit = System.currentTimeMillis() - KEEP_MS
-        dir.listFiles()?.forEach { if (it.lastModified() < limit) it.delete() }
+    /** Fișierele mai vechi de 24h se șterg; detaliile meciurilor terminate se elimină după 6h. */
+    fun cleanup(matches: Collection<Match> = emptyList()) {
+        val now = System.currentTimeMillis()
+        val limit = now - KEEP_MS
+        val finishedLimit = now - FINISHED_KEEP_MS
+        val finishedBases = matches
+            .filter { it.status == MatchStatus.FINISHED && it.end > 0 && it.end < finishedLimit }
+            .map { base(it) }
+            .toSet()
+
+        dir.listFiles()?.forEach { file ->
+            if (file.name.endsWith(".tmp") || file.name.endsWith(".new")) {
+                file.delete()
+                return@forEach
+            }
+            if (file.lastModified() < limit) {
+                file.delete()
+                return@forEach
+            }
+            if (finishedBases.any { base -> file.name.startsWith(base) }) {
+                file.delete()
+                return@forEach
+            }
+            if (file.name.endsWith("-espn.json") && file.lastModified() < finishedLimit) {
+                val isFinished = runCatching {
+                    val text = file.readText()
+                    text.contains("\"state\":\"post\"") || text.contains("\"STATUS_FINAL\"") || text.contains("\"Final\"")
+                }.getOrDefault(false)
+                if (isFinished) {
+                    val b = file.name.removeSuffix("-espn.json")
+                    dir.listFiles()?.filter { it.name.startsWith(b) }?.forEach { it.delete() }
+                }
+            }
+        }
     }
 
     private fun File.lastModifiedOrZero(): Long = if (exists()) lastModified() else 0L
@@ -740,7 +770,8 @@ class MatchDetailsRepository(
     private companion object {
         const val REQUEST_GAP_MS = 1_200L
         val LOOKUP_MS = TimeUnit.HOURS.toMillis(6)
-        val KEEP_MS = TimeUnit.DAYS.toMillis(3)
+        val KEEP_MS = TimeUnit.HOURS.toMillis(24)
+        val FINISHED_KEEP_MS = TimeUnit.HOURS.toMillis(6)
         val FOTMOB_LIVE_MS = TimeUnit.SECONDS.toMillis(60)
         val OFFICIAL_LIVE_MS = TimeUnit.SECONDS.toMillis(60)
         val OFFICIAL_SCHEDULE_MS = TimeUnit.MINUTES.toMillis(30)

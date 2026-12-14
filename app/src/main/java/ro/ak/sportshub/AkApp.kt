@@ -41,6 +41,7 @@ import ro.ak.sportshub.data.SportsSettingsStore
 import ro.ak.sportshub.data.VariantRepository
 import ro.ak.sportshub.data.VariantStore
 import ro.ak.sportshub.data.StandingsRepository
+import ro.ak.sportshub.data.StorageManager
 import ro.ak.sportshub.data.ChannelPlaybackStore
 
 /** Dependențele aplicației, create o singură dată (fără bibliotecă de injecție, deocamdată). */
@@ -112,15 +113,25 @@ class AppContainer(app: Application) {
 
     val epgSettings = EpgSettingsStore(app)
 
+    val epgDb = EpgDatabase.create(app)
+
     val epg = EpgRepository(
         context = app,
         db = database,
-        epgDb = EpgDatabase.create(app),
+        epgDb = epgDb,
         settings = epgSettings,
         downloader = downloader,
         gate = gate,
         scope = scope,
         progress = loads,
+    )
+
+    /** Managerul de stocare locală (< 300 MB). */
+    val storageManager = StorageManager(
+        context = app,
+        epgDb = epgDb,
+        appDb = database,
+        playingState = playing,
     )
 
     /** Actualizarea aplicației din release-ul „ultima-versiune”. */
@@ -153,6 +164,7 @@ class AppContainer(app: Application) {
         log = diagnosticLog,
         playing = playing,
         looks = teamLooks,
+        loads = loads,
     )
 
     /** Pre-meci și Live: cerute doar cât e deschisă fereastra unui meci. */
@@ -265,6 +277,8 @@ open class AkApp : Application() {
         // Sports Hub: lista se recalculează la orice schimbare; programul meciurilor se cere doar dacă e vechi.
         container.sports.start()
         container.scope.launch { container.sports.refreshDue() }
+        // Optimizarea stocării locale: verificare și curățare non-blocantă la pornire
+        container.scope.launch(Dispatchers.IO) { container.storageManager.pruneIfNeeded() }
         // Canale noi sau playlisturi șterse: EPG-ul se recitește din fișierele salvate și se refac potrivirile.
         container.scope.launch { container.playlists.changes.collect { container.epg.onPlaylistsChanged() } }
         // Notificări înainte de meciurile favorite și rândul „Meciurile tale de azi” din launcher.

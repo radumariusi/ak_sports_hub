@@ -27,7 +27,10 @@ data class EventSlot(
     val competition: String?,
     /** Ora din nume, în ms UTC; null dacă numele nu are oră. */
     val start: Long?,
-)
+) {
+    /** Numele folderului / categoriei din playlist (ex. „UK | PPV EVENTS”). */
+    val folderName: String get() = group?.takeIf { it.isNotBlank() } ?: "PPV"
+}
 
 /**
  * Canalele EVENT / PPV ale furnizorului: au meciul în nume, nu în EPG. Se citesc doar numele și grupul din

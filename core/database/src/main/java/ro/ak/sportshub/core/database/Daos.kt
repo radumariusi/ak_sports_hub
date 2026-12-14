@@ -220,4 +220,8 @@ interface ChannelDao {
         """,
     )
     suspend fun updateGroupCounts(playlistId: Long)
+
+    /** Curăță intrările orfane din channels_fts (dacă există). */
+    @Query("DELETE FROM channels_fts WHERE rowid NOT IN (SELECT id FROM channels)")
+    suspend fun deleteOrphanFts(): Int
 }

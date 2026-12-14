@@ -165,8 +165,25 @@ fun MatchScreen(
     val favorite = settings.favorites.isFavorite(m)
     // C1: la calitate egală, sursa care a mers bine la tine urcă (sănătatea se schimbă după fiecare redare).
     val played by container.playbackHealth.state.collectAsStateWithLifecycle()
-    val families = remember(entry, favorite, settings.sourcePreferences, played) {
-        entry.orderedSources(isFavorite = favorite, prefs = settings.sourcePreferences)
+    val structured = remember(entry, snapshot.events) {
+        MatchSources.structure(
+            sources = entry.sources,
+            eventSlots = snapshot.events.map { it.slot },
+            matchStartMs = m.start,
+            matchEndMs = m.end,
+            matchSport = m.sport,
+            matchCompetition = m.competition,
+            announcedStations = m.stations,
+            channelCountry = { ch: ChannelWithPlaylist ->
+                ro.ak.sportshub.core.common.ChannelNameParser.parse(ch.name, ch.groupName).country
+            },
+        )
+    }
+    val recommendedSource: MatchSource<ChannelWithPlaylist>? = remember(structured, entry) {
+        structured.confirmedPpv.firstOrNull()?.sources?.firstOrNull()
+            ?: structured.broadcastStations.firstOrNull()?.variants?.firstOrNull()
+            ?: structured.guesses.firstOrNull()?.members?.firstOrNull()
+            ?: entry.sources.firstOrNull { !it.rejected && it.confidence != Confidence.ELSEWHERE }
     }
 
     // Previzualizarea se oprește când pleci de pe tabul Surse.
@@ -233,7 +250,7 @@ fun MatchScreen(
             } else Row(modifier = Modifier.weight(1f).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 SourcesList(
                     entry = entry,
-                    families = families,
+                    structured = structured,
                     favorite = favorite,
                     preferred = settings.sourcePreferences.preferredLanguages,
                     hideGuessesWhenSure = settings.hideGuessesWhenSure,
@@ -247,7 +264,7 @@ fun MatchScreen(
                                 .onFocusChanged { headerFocused = it.hasFocus }
                                 .horizontalScroll(rememberScrollState()),
                         ) {
-                            families.firstOrNull { it.members.first().let { h -> !h.rejected && h.confidence != Confidence.ELSEWHERE } }?.members?.firstOrNull()?.let { best ->
+                            recommendedSource?.let { best ->
                                 ActionButton(
                                     text = "▶ Sursa recomandată",
                                     onClick = { returnFocus.clicked("best"); onPlay(best.channel.id) },
@@ -538,14 +555,15 @@ private fun WhyNoSource(
 
 
 /**
- * Lista surselor, pe grupuri de limbi (limbile tale, apoi spaniolă / italiană / germană / franceză, apoi restul), în
- * fiecare grup în ordinea preferințelor (găsite, presupuse, „EPG-ul arată altceva”); cele respinse la final.
+ * Lista surselor meciului, structurată pe canale principale de transmisie grupate pe post și țară
+ * cu intervalul orar de difuzare, transmisii PPV confirmate, foldere PPV neconfirmate transparente,
+ * presupuneri (drepturi TV / rețele generice), surse al căror EPG arată altceva și respinse.
  * OK o previzualizează în dreapta, încă un OK pe ea o pornește pe tot ecranul; OK lung: alegerile sursei.
  */
 @Composable
 private fun SourcesList(
     entry: ro.ak.sportshub.data.MatchEntry,
-    families: List<ChannelFamily<MatchSource<ChannelWithPlaylist>>>,
+    structured: ro.ak.sportshub.core.sports.StructuredMatchSources<ChannelWithPlaylist>,
     favorite: Boolean,
     preferred: List<String>,
     hideGuessesWhenSure: Boolean,
@@ -558,16 +576,21 @@ private fun SourcesList(
 ) {
     val container = appContainer()
     val variantState by container.variantStore.state.collectAsStateWithLifecycle()
-    val part = remember(families) { MatchSources.partition(families) }
     var showGuesses by rememberSaveable(entry.match.id) { mutableStateOf(false) }
-    val hideGuesses = hideGuessesWhenSure && part.hasSure
-    val directFamilies = remember(part) { part.sureAndExact.filter { it.members.first().confidence.direct } }
-    val stationFamilies = remember(part) { part.sureAndExact.filter { !it.members.first().confidence.direct } }
-    val stationGroups = remember(stationFamilies, preferred) { LanguageGroups.split(stationFamilies, preferred).first }
-    val guessGroups = remember(part, preferred) { LanguageGroups.split(part.guesses, preferred).first }
+    var expandedStations by rememberSaveable(entry.match.id) { mutableStateOf(setOf<String>()) }
+    var expandedPpvFolders by rememberSaveable(entry.match.id) { mutableStateOf(setOf<String>()) }
+    val hideGuesses = hideGuessesWhenSure && structured.hasSureSources
+    val isEmpty = structured.broadcastStations.isEmpty() &&
+        structured.confirmedPpv.isEmpty() &&
+        structured.unconfirmedPpvFolders.isEmpty() &&
+        structured.guesses.isEmpty() &&
+        structured.elsewhere.isEmpty() &&
+        structured.rejected.isEmpty()
+
     LazyColumn(contentPadding = ListPadding, modifier = modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
         item(key = "header") { header() }
-        if (part.sureAndExact.isEmpty() && part.guesses.isEmpty() && part.elsewhere.isEmpty() && part.rejected.isEmpty()) {
+
+        if (isEmpty) {
             item(key = "empty") {
                 val later = !ro.ak.sportshub.core.sports.SourceWindow.searches(entry.match, System.currentTimeMillis(), java.time.ZoneId.systemDefault())
                 Text(
@@ -582,6 +605,27 @@ private fun SourcesList(
                 )
             }
         }
+
+        @Composable
+        fun sourceRow(s: MatchSource<ChannelWithPlaylist>, indented: Boolean = false) {
+            val c = s.channel
+            val pref = variantState.preferred[c.groupKey]?.let { it.playlistId == c.playlistId && it.name == c.name } == true
+            ListRow(
+                title = c.name,
+                titleSize = 16.sp,
+                subtitle = listOfNotNull(c.playlistName, sourceReason(s), if (pref) "varianta preferată" else null).joinToString(" · "),
+                selected = c.id == previewId,
+                modifier = returnFocus.on("s:" + c.id).then(if (indented) Modifier.padding(start = 14.dp) else Modifier),
+                onClick = { onClick(s) },
+                onLongClick = { onLongClick(s) },
+                trailing = {
+                    if (c.id == previewId) Badge(text = "▶ PREVIZUALIZARE", color = AkColors.Accent)
+                    s.language?.let { Badge(text = it.uppercase(), color = AkColors.Focus) }
+                    VariantQualityBadge(c.playlistId, c.name, c.quality)
+                },
+            )
+        }
+
         fun family(f: ChannelFamily<MatchSource<ChannelWithPlaylist>>) {
             if (f.members.size > 1) {
                 item(key = "h:" + f.key) {
@@ -595,44 +639,120 @@ private fun SourcesList(
                 }
             }
             items(f.members, key = { "s:" + it.channel.id }) { s ->
-                val c = s.channel
-                val pref = variantState.preferred[c.groupKey]?.let { it.playlistId == c.playlistId && it.name == c.name } == true
-                ListRow(
-                    title = c.name,
-                    titleSize = 16.sp,
-                    subtitle = listOfNotNull(c.playlistName, sourceReason(s), if (pref) "varianta preferată" else null).joinToString(" · "),
-                    selected = c.id == previewId,
-                    modifier = returnFocus.on("s:" + c.id),
-                    onClick = { onClick(s) },
-                    onLongClick = { onLongClick(s) },
-                    trailing = {
-                        if (c.id == previewId) Badge(text = "▶ PREVIZUALIZARE", color = AkColors.Accent)
-                        // Limba sursei: corecția ta, altfel pista audio văzută la redare (C2), altfel playlistul.
-                        s.language?.let { Badge(text = it.uppercase(), color = AkColors.Focus) }
-                        VariantQualityBadge(c.playlistId, c.name, c.quality)
-                    },
-                )
+                sourceRow(s)
             }
         }
-        if (directFamilies.isNotEmpty()) {
-            item(key = "g:direct") {
-                GroupHeader("Surse directe (EPG & PPV)", directFamilies.size)
+
+        // 1. Canale principale de difuzare liniare, grupate pe post și țară cu ferestre orare
+        if (structured.broadcastStations.isNotEmpty()) {
+            item(key = "g:broadcast_stations") {
+                GroupHeader("Canale principale de transmisie", structured.broadcastStations.size)
             }
-            directFamilies.forEach { family(it) }
-        }
-        if (stationFamilies.isNotEmpty()) {
-            stationGroups.forEach { (g, list) ->
-                item(key = "g:st:" + g.name) {
-                    GroupHeader("Posturi anunțate · ${LanguageGroups.label(g, preferred)}", list.size)
+            structured.broadcastStations.forEach { group ->
+                val stationKey = group.stationName + ":" + (group.country ?: "")
+                item(key = "st_hdr:$stationKey") {
+                    StationHeader(group.headerText)
                 }
-                list.forEach { family(it) }
+                val variants = group.variants
+                if (variants.size == 1) {
+                    val s = variants.first()
+                    item(key = "s:" + s.channel.id) {
+                        sourceRow(s)
+                    }
+                } else {
+                    val first = variants.first()
+                    item(key = "s:" + first.channel.id) {
+                        sourceRow(first)
+                    }
+                    val isExpanded = stationKey in expandedStations
+                    val remainingCount = variants.size - 1
+                    item(key = "st_exp:$stationKey") {
+                        ListRow(
+                            title = if (isExpanded) "− Ascunde celelalte variante" else "+ Arată încă $remainingCount ${if (remainingCount == 1) "variantă" else "variante"}",
+                            titleSize = 14.sp,
+                            subtitle = if (isExpanded) null else variants.drop(1).joinToString(", ") { it.channel.name },
+                            onClick = {
+                                expandedStations = if (isExpanded) expandedStations - stationKey else expandedStations + stationKey
+                            },
+                            modifier = Modifier.padding(start = 14.dp),
+                        )
+                    }
+                    if (isExpanded) {
+                        variants.drop(1).forEach { v ->
+                            item(key = "s:" + v.channel.id) {
+                                sourceRow(v, indented = true)
+                            }
+                        }
+                    }
+                }
             }
         }
-        if (part.guesses.isNotEmpty()) {
+
+        // 2. Transmisii PPV confirmate
+        if (structured.confirmedPpv.isNotEmpty()) {
+            item(key = "g:ppv_confirmed") {
+                GroupHeader("Transmisii PPV confirmate", structured.allConfirmedPpvCount)
+            }
+            structured.confirmedPpv.forEachIndexed { idx, feed ->
+                val slotTitle = feed.slot?.title ?: feed.sources.firstOrNull()?.channel?.name ?: "Eveniment PPV"
+                val windowText = feed.broadcastWindow.formatText()
+                item(key = "ppv_feed_hdr:$idx:" + (feed.slot?.channelId ?: feed.sources.first().groupKey)) {
+                    Text(
+                        text = "$slotTitle · $windowText",
+                        fontSize = 15.sp,
+                        fontFamily = ro.ak.sportshub.ui.theme.AkFonts.Condensed,
+                        fontWeight = FontWeight.Bold,
+                        color = AkColors.Accent,
+                        modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 2.dp),
+                    )
+                }
+                feed.sources.forEach { s ->
+                    item(key = "s:" + s.channel.id) {
+                        sourceRow(s, indented = true)
+                    }
+                }
+            }
+        }
+
+        // 3. Feed-uri și foldere PPV neconfirmate grupate transparent
+        if (structured.unconfirmedPpvFolders.isNotEmpty()) {
+            item(key = "g:unconfirmed_ppv") {
+                GroupHeader("Foldere PPV neconfirmate", structured.unconfirmedPpvFolders.size, dim = true)
+            }
+            structured.unconfirmedPpvFolders.forEach { folderGroup ->
+                val folderKey = folderGroup.folderName + ":" + folderGroup.reason.name
+                val isExpanded = folderKey in expandedPpvFolders
+                item(key = "folder:$folderKey") {
+                    ListRow(
+                        title = "📁 ${folderGroup.folderName} (${folderGroup.sources.size} ${if (folderGroup.sources.size == 1) "canal" else "canale"})",
+                        titleSize = 15.sp,
+                        subtitle = "Motiv asociere: ${folderGroup.reason.label} · Apasă pentru a ${if (isExpanded) "restrânge" else "afișa"}",
+                        onClick = {
+                            expandedPpvFolders = if (isExpanded) expandedPpvFolders - folderKey else expandedPpvFolders + folderKey
+                        },
+                        modifier = Modifier.padding(vertical = 2.dp),
+                        trailing = {
+                            Badge(text = if (isExpanded) "RESTRÂNGE" else "DESCHIDE", color = AkColors.Panel)
+                        },
+                    )
+                }
+                if (isExpanded) {
+                    folderGroup.sources.forEach { s ->
+                        item(key = "s:" + s.channel.id) {
+                            sourceRow(s, indented = true)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Presupuneri (drepturi TV / rețele generice)
+        if (structured.guesses.isNotEmpty()) {
+            val guessGroups = LanguageGroups.split(structured.guesses, preferred).first
             if (hideGuesses && !showGuesses) {
                 item(key = "guesses:toggle") {
                     ListRow(
-                        title = "+ Arată ${part.guesses.size} presupuneri (drepturi TV / rețele generice)",
+                        title = "+ Arată ${structured.guesses.size} presupuneri (drepturi TV / rețele generice)",
                         titleSize = 15.sp,
                         subtitle = "Ascunse implicit pentru că există deja surse sigure sau posturi exacte",
                         onClick = { showGuesses = true },
@@ -658,17 +778,22 @@ private fun SourcesList(
                 }
             }
         }
-        if (part.elsewhere.isNotEmpty()) {
-            item(key = "g:elsewhere") { GroupHeader("Bifate „nu transmite”", part.elsewhere.size, dim = true) }
-            part.elsewhere.forEach { family(it) }
+
+        // 5. Canalul arată altceva conform EPG
+        if (structured.elsewhere.isNotEmpty()) {
+            item(key = "g:elsewhere") { GroupHeader("Bifate „nu transmite”", structured.elsewhere.size, dim = true) }
+            structured.elsewhere.forEach { family(it) }
         }
-        if (part.rejected.isNotEmpty()) {
-            item(key = "g:rejected") { GroupHeader("Respinse de tine (nu e meciul)", part.rejected.size, dim = true) }
-            part.rejected.forEach { family(it) }
+
+        // 6. Respinse manual de tine
+        if (structured.rejected.isNotEmpty()) {
+            item(key = "g:rejected") { GroupHeader("Respinse de tine (nu e meciul)", structured.rejected.size, dim = true) }
+            structured.rejected.forEach { family(it) }
         }
+
         item(key = "foot") {
             Text(
-                text = "Calitatea și limba vin din playlist (✓ = rezoluția văzută la redare). Certitudinea primează: întâi EPG și PPV, apoi posturile exacte, apoi presupunerile" +
+                text = "Canalele principale sunt grupate pe post și țară cu ferestrele orare de difuzare. Certitudinea primează: întâi EPG și PPV confirmat, apoi posturile principale, folderele PPV neconfirmate și presupunerile" +
                     (if (favorite) " (meci favorit: limbile preferate întâi)." else ".") +
                     " OK: previzualizare în dreapta, încă un OK: tot ecranul. OK lung: e meciul / nu e / alt canal. ◀ ▶: taburile.",
                 fontSize = 12.sp,
@@ -676,6 +801,28 @@ private fun SourcesList(
                 modifier = Modifier.padding(14.dp),
             )
         }
+    }
+}
+
+/** Antetul stilizat al unui grup de post de transmisie în formatul strict: Canal [ȚARĂ] · N variante · De la HH:mm (HH:mm–HH:mm). */
+@Composable
+private fun StationHeader(headerText: String, modifier: Modifier = Modifier) {
+    Column(modifier = modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 4.dp)) {
+        Text(
+            text = headerText,
+            fontSize = 16.sp,
+            fontFamily = ro.ak.sportshub.ui.theme.AkFonts.Condensed,
+            fontWeight = FontWeight.Bold,
+            color = AkColors.Accent,
+            maxLines = 1,
+        )
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(AkColors.Accent.copy(alpha = 0.4f)),
+        )
     }
 }
 

@@ -245,6 +245,32 @@ object MatchSources {
         val hasSure: Boolean get() = sureAndExact.isNotEmpty()
     }
 
+    /**
+     * Partiționarea structurată completă (posturi liniare grupate pe post/țară cu variante și ferestre orare,
+     * secțiune dedicată PPV confirmat și foldere PPV neconfirmate transparente).
+     */
+    fun <T> structure(
+        sources: List<MatchSource<T>>,
+        eventSlots: List<EventSlot> = emptyList(),
+        matchStartMs: Long = 0,
+        matchEndMs: Long = 0,
+        matchSport: Sport? = null,
+        matchCompetition: String? = null,
+        announcedStations: List<TvStation> = emptyList(),
+        epgProgrammes: Map<String, BroadcastWindow> = emptyMap(),
+        channelCountry: (T) -> String? = { null },
+    ): StructuredMatchSources<T> = BroadcastGrouping.group(
+        sources = sources,
+        eventSlots = eventSlots,
+        matchStartMs = matchStartMs,
+        matchEndMs = matchEndMs,
+        matchSport = matchSport,
+        matchCompetition = matchCompetition,
+        announcedStations = announcedStations,
+        epgProgrammes = epgProgrammes,
+        channelCountry = channelCountry,
+    )
+
     fun <T> partition(families: List<ChannelFamily<MatchSource<T>>>): Partition<T> {
         val sure = ArrayList<ChannelFamily<MatchSource<T>>>()
         val guesses = ArrayList<ChannelFamily<MatchSource<T>>>()

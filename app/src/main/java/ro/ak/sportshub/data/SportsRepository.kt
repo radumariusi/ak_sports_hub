@@ -77,6 +77,8 @@ import ro.ak.sportshub.core.sports.Verdict
 import ro.ak.sportshub.core.sports.ProviderPolicy
 import ro.ak.sportshub.core.common.DiagnosticText
 import ro.ak.sportshub.core.common.ChannelNameParser
+import ro.ak.sportshub.core.common.LoadProgress
+import ro.ak.sportshub.core.common.LoadReporter
 
 /** Un meci cu sursele găsite în playlisturile tale. */
 data class MatchEntry(
@@ -167,6 +169,7 @@ class SportsRepository(
     private val playing: StateFlow<Boolean> = MutableStateFlow(false),
     /** Siglele și culorile echipelor, învățate din programul furnizorilor. */
     private val looks: TeamLookStore? = null,
+    private val loads: LoadProgress? = null,
 ) {
     private val dir = File(context.noBackupFilesDir, "sports")
 
@@ -347,6 +350,10 @@ class SportsRepository(
         if (changed || force || _snapshot.value.loading) recompute()
     }
 
+    suspend fun refresh(force: Boolean = false) {
+        refreshDue(force)
+    }
+
     // ---------- furnizorii ----------
 
     /** O cerere de făcut: adresa, fișierul în care se păstrează și pagina HTML care trebuie să pară validă, dacă e HTML. */
@@ -359,112 +366,119 @@ class SportsRepository(
     )
 
     private suspend fun fetch(s: SportsSettings, force: Boolean): Boolean {
-        dir.mkdirs()
-        throttled.clear()
-        pausedLogged.clear()
-        sofascoreWarmed = false
-        log.log("runda", "pornită" + if (force) " (forțat)" else "")
-        val today = LocalDate.now(ZoneOffset.UTC)
-        cleanup(today.minusDays(1))
-        var changed = false
-        var errors = 0
-        val jobs = ArrayList<Job>()
-        val localToday = LocalDate.now(ZoneId.systemDefault())
-        for (offset in 0..1) {
-            val day = localToday.plusDays(offset.toLong())
-            if (s.liveSoccerTvEnabled) {
-                val f = File(dir, "lstv-$day.html")
-                if (force || isStale(f, fresh(LiveSoccerTv.PROVIDER, offset))) jobs += Job(LiveSoccerTv.scheduleUrl(day), f, html = LiveSoccerTv::looksValid)
-            }
-            if (s.sofascoreEnabled) {
-                for (sport in s.sports) {
-                    val url = Sofascore.scheduleUrl(sport, day) ?: continue
-                    val f = File(dir, "sofa-${sport.name}-$day.json")
-                    if (force || isStale(f, fresh(Sofascore.PROVIDER, offset))) jobs += Job(url, f)
-                }
-            }
-        }
-        if (s.futbolEnLaTvEnabled) {
-            // Spania (toate sporturile) și site-urile surori ale țărilor canalelor tale (posturile lor).
-            for (site in listOf(FutbolEnLaTv.SPAIN) + FutbolEnLaTv.sitesFor(playlistCountries())) {
-                val f = File(dir, "fetv-${site.code}-${LocalDate.now(site.zone)}.html")
-                if (force || isStale(f, fresh(FutbolEnLaTv.PROVIDER, 0))) jobs += Job(site.url, f, html = FutbolEnLaTv::looksValid)
-            }
-        }
-        // live-footballontv.com (posturile din UK, ca FutbolEnLaTV: doar adaugă surse), doar cu canale din UK.
-        if (s.futbolEnLaTvEnabled && playlistCountries().any { it == "uk" || it == "gb" }) {
-            val f = File(dir, "lfotv-$localToday.html")
-            if (force || isStale(f, fresh(LiveFootballOnTv.PROVIDER, 0))) jobs += Job(LiveFootballOnTv.URL, f, html = LiveFootballOnTv::looksValid)
-        }
-        if (s.liveOnSatEnabled) {
-            val f = File(dir, "los-$localToday.html")
-            if (force || isStale(f, fresh(LiveOnSat.PROVIDER, 0))) jobs += Job(LiveOnSat.URL, f, html = LiveOnSat::looksValid)
-        }
-        if (s.fotMobEnabled) {
-            for (cc in FotMob.countriesFor(playlistCountries())) {
-                val f = File(dir, "fotmob-$cc-$localToday.html")
-                if (force || isStale(f, fresh(FotMob.PROVIDER, 0))) jobs += Job(FotMob.url(cc), f, html = FotMob::looksValid)
-            }
-            // Ligile de tineret (U21, U18): tot sezonul într-o pagină, la 12 ore (fără dată în nume).
-            if (Sport.FOOTBALL in s.sports) {
-                for (league in FotMob.youthLeagues) {
-                    if (league.forFavorites && s.favorites.teams.isEmpty()) continue
-                    val f = File(dir, "fotmob-${league.fileKey}.html")
-                    if (isStale(f, YOUTH_FRESH_MS)) jobs += Job(league.url, f, html = FotMob::looksValid)
-                }
-            }
-        }
-        if (s.usLeaguesEnabled) {
-            addEspnJobs(s, force, jobs)
-            if (hasNorthAmerica()) addUsJobs(s, localToday, force, jobs)
-        }
-        if (s.euroLeagueEnabled && Sport.BASKETBALL in s.sports) {
-            for (c in EuroLeague.Competition.entries) {
-                // Tot sezonul dintr-o cerere (fără dată în nume: nu se șterge la schimbarea zilei).
-                val f = File(dir, "euroleague-${c.code}-s${EuroLeague.seasonYear(localToday)}.json")
-                if (force || isStale(f, fresh(EuroLeague.PROVIDER, 0))) jobs += Job(EuroLeague.url(c, localToday), f)
-            }
-        }
-        // OpenLigaDB: tot sezonul pe competiție (Frauen-Bundesliga, 3. Liga, UWCL doar cu echipe favorite; DEL, CHL), la 12 ore.
-        for (l in OpenLigaDb.leagues) {
-            if (l.sport !in s.sports || l.forFavorites && s.favorites.teams.isEmpty()) continue
-            val f = File(dir, "oldb-${l.shortcut}-s${OpenLigaDb.seasonYear(localToday)}.json")
-            if (force || isStale(f, fresh(OpenLigaDb.PROVIDER, 0))) jobs += Job(OpenLigaDb.url(l, localToday), f)
-        }
-        if (s.sportsDbEnabled) addSportsDbJobs(s, today, force, jobs)
-        // 365Scores: programul complet al zilei (UTC) pentru handbal și volei, azi și mâine.
-        for (sport in ProviderPolicy.scores365Sports(s.sports)) {
-            val id = Scores365.sportId(sport) ?: continue
+        val reporter = loads?.start("sports-providers", "Program sportiv", "Se descarcă programul meciurilor...")
+        try {
+            dir.mkdirs()
+            throttled.clear()
+            pausedLogged.clear()
+            sofascoreWarmed = false
+            log.log("runda", "pornită" + if (force) " (forțat)" else "")
+            val today = LocalDate.now(ZoneOffset.UTC)
+            cleanup(today.minusDays(1))
+            var changed = false
+            var errors = 0
+            val jobs = ArrayList<Job>()
+            val localToday = LocalDate.now(ZoneId.systemDefault())
             for (offset in 0..1) {
-                val day = today.plusDays(offset.toLong())
-                val f = File(dir, "s365-${sport.name}-$day.json")
-                if (force || isStale(f, fresh(Scores365.PROVIDER, offset))) jobs += Job(Scores365.scheduleUrl(id, day), f)
+                val day = localToday.plusDays(offset.toLong())
+                if (s.liveSoccerTvEnabled) {
+                    val f = File(dir, "lstv-$day.html")
+                    if (force || isStale(f, fresh(LiveSoccerTv.PROVIDER, offset))) jobs += Job(LiveSoccerTv.scheduleUrl(day), f, html = LiveSoccerTv::looksValid)
+                }
+                if (s.sofascoreEnabled) {
+                    for (sport in s.sports) {
+                        val url = Sofascore.scheduleUrl(sport, day) ?: continue
+                        val f = File(dir, "sofa-${sport.name}-$day.json")
+                        if (force || isStale(f, fresh(Sofascore.PROVIDER, offset))) jobs += Job(url, f)
+                    }
+                }
             }
+            if (s.futbolEnLaTvEnabled) {
+                // Spania (toate sporturile) și site-urile surori ale țărilor canalelor tale (posturile lor).
+                for (site in listOf(FutbolEnLaTv.SPAIN) + FutbolEnLaTv.sitesFor(playlistCountries())) {
+                    val f = File(dir, "fetv-${site.code}-${LocalDate.now(site.zone)}.html")
+                    if (force || isStale(f, fresh(FutbolEnLaTv.PROVIDER, 0))) jobs += Job(site.url, f, html = FutbolEnLaTv::looksValid)
+                }
+            }
+            // live-footballontv.com (posturile din UK, ca FutbolEnLaTV: doar adaugă surse), doar cu canale din UK.
+            if (s.futbolEnLaTvEnabled && playlistCountries().any { it == "uk" || it == "gb" }) {
+                val f = File(dir, "lfotv-$localToday.html")
+                if (force || isStale(f, fresh(LiveFootballOnTv.PROVIDER, 0))) jobs += Job(LiveFootballOnTv.URL, f, html = LiveFootballOnTv::looksValid)
+            }
+            if (s.liveOnSatEnabled) {
+                val f = File(dir, "los-$localToday.html")
+                if (force || isStale(f, fresh(LiveOnSat.PROVIDER, 0))) jobs += Job(LiveOnSat.URL, f, html = LiveOnSat::looksValid)
+            }
+            if (s.fotMobEnabled) {
+                for (cc in FotMob.countriesFor(playlistCountries())) {
+                    val f = File(dir, "fotmob-$cc-$localToday.html")
+                    if (force || isStale(f, fresh(FotMob.PROVIDER, 0))) jobs += Job(FotMob.url(cc), f, html = FotMob::looksValid)
+                }
+                // Ligile de tineret (U21, U18): tot sezonul într-o pagină, la 12 ore (fără dată în nume).
+                if (Sport.FOOTBALL in s.sports) {
+                    for (league in FotMob.youthLeagues) {
+                        if (league.forFavorites && s.favorites.teams.isEmpty()) continue
+                        val f = File(dir, "fotmob-${league.fileKey}.html")
+                        if (isStale(f, YOUTH_FRESH_MS)) jobs += Job(league.url, f, html = FotMob::looksValid)
+                    }
+                }
+            }
+            if (s.usLeaguesEnabled) {
+                addEspnJobs(s, force, jobs)
+                if (hasNorthAmerica()) addUsJobs(s, localToday, force, jobs)
+            }
+            if (s.euroLeagueEnabled && Sport.BASKETBALL in s.sports) {
+                for (c in EuroLeague.Competition.entries) {
+                    // Tot sezonul dintr-o cerere (fără dată în nume: nu se șterge la schimbarea zilei).
+                    val f = File(dir, "euroleague-${c.code}-s${EuroLeague.seasonYear(localToday)}.json")
+                    if (force || isStale(f, fresh(EuroLeague.PROVIDER, 0))) jobs += Job(EuroLeague.url(c, localToday), f)
+                }
+            }
+            // OpenLigaDB: tot sezonul pe competiție (Frauen-Bundesliga, 3. Liga, UWCL doar cu echipe favorite; DEL, CHL), la 12 ore.
+            for (l in OpenLigaDb.leagues) {
+                if (l.sport !in s.sports || l.forFavorites && s.favorites.teams.isEmpty()) continue
+                val f = File(dir, "oldb-${l.shortcut}-s${OpenLigaDb.seasonYear(localToday)}.json")
+                if (force || isStale(f, fresh(OpenLigaDb.PROVIDER, 0))) jobs += Job(OpenLigaDb.url(l, localToday), f)
+            }
+            if (s.sportsDbEnabled) addSportsDbJobs(s, today, force, jobs)
+            // 365Scores: programul complet al zilei (UTC) pentru handbal și volei, azi și mâine.
+            for (sport in ProviderPolicy.scores365Sports(s.sports)) {
+                val id = Scores365.sportId(sport) ?: continue
+                for (offset in 0..1) {
+                    val day = today.plusDays(offset.toLong())
+                    val f = File(dir, "s365-${sport.name}-$day.json")
+                    if (force || isStale(f, fresh(Scores365.PROVIDER, offset))) jobs += Job(Scores365.scheduleUrl(id, day), f)
+                }
+            }
+            // Întâi furnizorii deschiși și site-urile simple; lista se reface din ei, apoi (rar) cei protejați anti-robot.
+            val (guarded, open) = jobs.partition { ProviderPolicy.tier(providerOf(it.url)) == ProviderPolicy.Tier.GUARDED }
+            val (ok, failed) = runJobs(open.sortedBy { ProviderPolicy.fetchRank(providerOf(it.url)) }, "Se descarcă programul meciurilor", force, reporter)
+            val (gOk, gFailed) = runJobs(guarded.sortedBy { ProviderPolicy.fetchRank(providerOf(it.url)) }, "Se descarcă programul meciurilor (furnizori protejați)", force, reporter)
+            changed = ok + gOk > 0
+            errors += failed + gFailed
+            // Posturile pe țări de pe pagina meciului LiveSoccerTV (pagina zilei are doar posturile țării tale).
+            if (s.liveSoccerTvEnabled) {
+                reporter?.phase("Se verifică posturile TV (LiveSoccerTV)...")
+                val (mOk, mFailed) = fetchLiveSoccerTvMatches(s, force)
+                if (mOk > 0) changed = true
+                errors += mFailed
+            }
+            // Apoi posturile TV de la Sofascore, pentru câteva meciuri (programul e deja la zi).
+            if (s.sofascoreEnabled && s.sofascoreTv) {
+                reporter?.phase("Se verifică posturile TV (Sofascore)...")
+                val (tvOk, tvFailed) = fetchSofascoreTv(s, force)
+                if (tvOk > 0) changed = true
+                errors += tvFailed
+            }
+            _status.value = if (errors > 0) failureSummary() else null
+            return changed
+        } finally {
+            loads?.finish("sports-providers")
         }
-        // Întâi furnizorii deschiși și site-urile simple; lista se reface din ei, apoi (rar) cei protejați anti-robot.
-        val (guarded, open) = jobs.partition { ProviderPolicy.tier(providerOf(it.url)) == ProviderPolicy.Tier.GUARDED }
-        val (ok, failed) = runJobs(open.sortedBy { ProviderPolicy.fetchRank(providerOf(it.url)) }, "Se descarcă programul meciurilor", force)
-        val (gOk, gFailed) = runJobs(guarded.sortedBy { ProviderPolicy.fetchRank(providerOf(it.url)) }, "Se descarcă programul meciurilor (furnizori protejați)", force)
-        changed = ok + gOk > 0
-        errors += failed + gFailed
-        // Posturile pe țări de pe pagina meciului LiveSoccerTV (pagina zilei are doar posturile țării tale).
-        if (s.liveSoccerTvEnabled) {
-            val (mOk, mFailed) = fetchLiveSoccerTvMatches(s, force)
-            if (mOk > 0) changed = true
-            errors += mFailed
-        }
-        // Apoi posturile TV de la Sofascore, pentru câteva meciuri (programul e deja la zi).
-        if (s.sofascoreEnabled && s.sofascoreTv) {
-            val (tvOk, tvFailed) = fetchSofascoreTv(s, force)
-            if (tvOk > 0) changed = true
-            errors += tvFailed
-        }
-        _status.value = if (errors > 0) failureSummary() else null
-        return changed
     }
 
     /** Face cererile una câte una, cu pauză între ele. Întoarce (reușite, nereușite). */
-    private suspend fun runJobs(jobs: List<Job>, label: String, force: Boolean): Pair<Int, Int> {
+    private suspend fun runJobs(jobs: List<Job>, label: String, force: Boolean, reporter: LoadReporter? = null): Pair<Int, Int> {
         var ok = 0
         var failed = 0
         var sinceRecompute = 0
@@ -479,7 +493,10 @@ class SportsRepository(
                 if (pausedLogged.add(provider)) log.log(provider, "în pauză până la ${java.time.Instant.ofEpochMilli(block.until)} (refuzuri la rând: ${block.strikes}); cererea sărită")
                 return@forEachIndexed
             }
-            _status.value = "$label (${i + 1}/${jobs.size})…"
+            val statusText = "$label (${i + 1}/${jobs.size})…"
+            _status.value = statusText
+            reporter?.phase(statusText)
+            reporter?.count("cereri", (i + 1).toLong())
             var result = download(job)
             // Refuz anti-robot: a doua încercare printr-un browser adevărat (WebView).
             if (result is Download.Failed && result.blocked) result = viaBrowser(job, result)
@@ -1496,77 +1513,89 @@ class SportsRepository(
         val zoneNow = ZoneId.systemDefault()
         // Canalele EVENT / PPV care au acum un meci în nume: nu sunt presupuneri (rețele de streaming) pentru alt meci.
         val slotKeys = activeSlots.mapNotNull { slotChannels[it.channelId]?.groupKey }.toSet()
-        for (m in matches) {
-            if (!SourceWindow.searches(m, now, zoneNow)) {
-                // După mâine: fără căutare, doar canalele adăugate de tine.
-                val mine = finder.confirmedOnly(m)
-                foundByMatch[m.id] = mine
-                mine.forEach { allKeys += it.groupKey }
-                continue
-            }
-            val epgKeys = m.broadcasts.flatMap { b -> channelsByEpg[b.epgChannelId].orEmpty() }
-                .mapNotNull { epgChannels[it]?.groupKey }.toSet()
-            val eventKeys = m.eventChannels.mapNotNull { slotChannels[it]?.groupKey }.toSet()
-            val dedicatedKeys = DedicatedChannels.seriesOfMatch(m)?.let { scan.dedicated[it] }.orEmpty()
-            val found = BusyChannels.adjust(m, finder.find(m, epgKeys, eventKeys, dedicatedKeys, slotKeys - eventKeys, emptyEventKeys), busy)
-            foundByMatch[m.id] = found
-            found.forEach { allKeys += it.groupKey }
-            if (m.status != MatchStatus.FINISHED) {
-                for (st in m.stations) {
-                    if (ro.ak.sportshub.core.sports.StreamingServices.isOttOnly(st.name)) continue
-                    // Posturile din țări fără niciun canal al tău (lista LiveSoccerTV are 100+ țări) nu „lipsesc”.
-                    val cc = ro.ak.sportshub.core.sports.Countries.codes(st.country)
-                    if (cc.isNotEmpty() && myCountries.isNotEmpty() && cc.none { it in myCountries }) continue
-                    val compact = StationIndex.stationKey(st.name)
-                    if (compact !in aliases && index.find(st).isEmpty()) unmatched.merge(st.name, 1, Int::plus)
-                }
-            }
-        }
-        lap("surse")
-        val variants = allKeys.toList().chunked(IN_CHUNK).flatMap { db.channels().variants(it) }.groupBy { it.groupKey }
-        lap("variante")
-
-        // Sursele nesigure și posturile anunțate pe canale al căror EPG arată altceva la ora meciului se elimină curat.
+        var variants: Map<String, List<ChannelWithPlaylist>> = emptyMap()
         var airingByEpg: Map<Long, List<AiringCheck.Airing>> = if (far == null) near.airing else near.airing + far.airing
-        val unsure = setOf(Confidence.STATION, Confidence.STATION_GENERIC, Confidence.LEARNED, Confidence.DEDICATED, Confidence.RIGHTS)
-        val keysToCheck = foundByMatch.values.flatten().filter { !it.rejected && it.confidence in unsure }.map { it.groupKey }.toSet()
-        if (keysToCheck.isNotEmpty()) {
-            val channelToKey = HashMap<Long, String>()
-            keysToCheck.forEach { k -> variants[k].orEmpty().forEach { channelToKey[it.id] = k } }
-            val epgOfKey = HashMap<String, MutableSet<Long>>()
-            val missingEpgIds = HashSet<Long>()
-            epg.mapForChannels(channelToKey.keys).forEach { (ch, e) ->
-                channelToKey[ch]?.let { epgOfKey.getOrPut(it) { HashSet() } += e }
-                if (e !in airingByEpg) missingEpgIds += e
-            }
-            // Canalele generaliste (BBC, ITV, CBS, FOX, TV8...) nu erau în sportEpg: citim EPG-ul doar pentru candidatele prezente.
-            if (missingEpgIds.isNotEmpty()) {
-                val extraAiring = HashMap<Long, MutableList<AiringCheck.Airing>>()
-                for (r in epg.programmesOn(missingEpgIds, near.from, near.until)) {
-                    val head = r.descriptionHead?.lineSequence()?.firstOrNull()?.take(80)
-                    val text = listOfNotNull(r.title, r.subtitle, head).joinToString(" ")
-                    extraAiring.getOrPut(r.epgChannelId) { ArrayList() } += AiringCheck.Airing(r.start, r.stop, r.title, text)
+        val sourcesReporter = loads?.start("sports-sources", "Surse transmisii", "Căutare surse de transmisie pentru meciuri...")
+        try {
+            val totalMatches = matches.size
+            for ((idx, m) in matches.withIndex()) {
+                if (!SourceWindow.searches(m, now, zoneNow)) {
+                    // După mâine: fără căutare, doar canalele adăugate de tine.
+                    val mine = finder.confirmedOnly(m)
+                    foundByMatch[m.id] = mine
+                    mine.forEach { allKeys += it.groupKey }
+                    continue
                 }
-                if (extraAiring.isNotEmpty()) airingByEpg = airingByEpg + extraAiring
-            }
-            if (airingByEpg.isNotEmpty()) {
-                val airingOfKey = HashMap<String, List<AiringCheck.Airing>?>()
-                fun airingOf(key: String): List<AiringCheck.Airing>? = airingOfKey.getOrPut(key) {
-                    val ids = epgOfKey[key] ?: return@getOrPut null
-                    ids.flatMap { airingByEpg[it].orEmpty() }.takeIf { ids.any { id -> id in airingByEpg } }
+                val epgKeys = m.broadcasts.flatMap { b -> channelsByEpg[b.epgChannelId].orEmpty() }
+                    .mapNotNull { epgChannels[it]?.groupKey }.toSet()
+                val eventKeys = m.eventChannels.mapNotNull { slotChannels[it]?.groupKey }.toSet()
+                val dedicatedKeys = DedicatedChannels.seriesOfMatch(m)?.let { scan.dedicated[it] }.orEmpty()
+                val found = BusyChannels.adjust(m, finder.find(m, epgKeys, eventKeys, dedicatedKeys, slotKeys - eventKeys, emptyEventKeys), busy)
+                foundByMatch[m.id] = found
+                found.forEach { allKeys += it.groupKey }
+                if (idx % 10 == 0 || idx == totalMatches - 1) {
+                    sourcesReporter?.count("meciuri", (idx + 1).toLong())
+                    sourcesReporter?.count("surse găsite", allKeys.size.toLong())
                 }
-                var dropped = 0
-                for (m in matches) {
-                    if (m.start < near.from || m.start >= near.until) continue
-                    val before = foundByMatch.getValue(m.id)
-                    val after = AiringCheck.adjust(m, before, ::airingOf)
-                    if (after !== before) {
-                        dropped += before.size - after.size
-                        foundByMatch[m.id] = after
+                if (m.status != MatchStatus.FINISHED) {
+                    for (st in m.stations) {
+                        if (ro.ak.sportshub.core.sports.StreamingServices.isOttOnly(st.name)) continue
+                        // Posturile din țări fără niciun canal al tău (lista LiveSoccerTV are 100+ țări) nu „lipsesc”.
+                        val cc = ro.ak.sportshub.core.sports.Countries.codes(st.country)
+                        if (cc.isNotEmpty() && myCountries.isNotEmpty() && cc.none { it in myCountries }) continue
+                        val compact = StationIndex.stationKey(st.name)
+                        if (compact !in aliases && index.find(st).isEmpty()) unmatched.merge(st.name, 1, Int::plus)
                     }
                 }
-                lap("verificare EPG ($dropped surse excluse)")
             }
+            lap("surse")
+            variants = allKeys.toList().chunked(IN_CHUNK).flatMap { db.channels().variants(it) }.groupBy { it.groupKey }
+            lap("variante")
+
+            // Sursele nesigure și posturile anunțate pe canale al căror EPG arată altceva la ora meciului se elimină curat.
+            val unsure = setOf(Confidence.STATION, Confidence.STATION_GENERIC, Confidence.LEARNED, Confidence.DEDICATED, Confidence.RIGHTS)
+            val keysToCheck = foundByMatch.values.flatten().filter { !it.rejected && it.confidence in unsure }.map { it.groupKey }.toSet()
+            if (keysToCheck.isNotEmpty()) {
+                sourcesReporter?.phase("Căutare surse de transmisie pentru meciuri... (verificare EPG)")
+                val channelToKey = HashMap<Long, String>()
+                keysToCheck.forEach { k -> variants[k].orEmpty().forEach { channelToKey[it.id] = k } }
+                val epgOfKey = HashMap<String, MutableSet<Long>>()
+                val missingEpgIds = HashSet<Long>()
+                epg.mapForChannels(channelToKey.keys).forEach { (ch, e) ->
+                    channelToKey[ch]?.let { epgOfKey.getOrPut(it) { HashSet() } += e }
+                    if (e !in airingByEpg) missingEpgIds += e
+                }
+                // Canalele generaliste (BBC, ITV, CBS, FOX, TV8...) nu erau în sportEpg: citim EPG-ul doar pentru candidatele prezente.
+                if (missingEpgIds.isNotEmpty()) {
+                    val extraAiring = HashMap<Long, MutableList<AiringCheck.Airing>>()
+                    for (r in epg.programmesOn(missingEpgIds, near.from, near.until)) {
+                        val head = r.descriptionHead?.lineSequence()?.firstOrNull()?.take(80)
+                        val text = listOfNotNull(r.title, r.subtitle, head).joinToString(" ")
+                        extraAiring.getOrPut(r.epgChannelId) { ArrayList() } += AiringCheck.Airing(r.start, r.stop, r.title, text)
+                    }
+                    if (extraAiring.isNotEmpty()) airingByEpg = airingByEpg + extraAiring
+                }
+                if (airingByEpg.isNotEmpty()) {
+                    val airingOfKey = HashMap<String, List<AiringCheck.Airing>?>()
+                    fun airingOf(key: String): List<AiringCheck.Airing>? = airingOfKey.getOrPut(key) {
+                        val ids = epgOfKey[key] ?: return@getOrPut null
+                        ids.flatMap { airingByEpg[it].orEmpty() }.takeIf { ids.any { id -> id in airingByEpg } }
+                    }
+                    var dropped = 0
+                    for (m in matches) {
+                        if (m.start < near.from || m.start >= near.until) continue
+                        val before = foundByMatch.getValue(m.id)
+                        val after = AiringCheck.adjust(m, before, ::airingOf)
+                        if (after !== before) {
+                            dropped += before.size - after.size
+                            foundByMatch[m.id] = after
+                        }
+                    }
+                    lap("verificare EPG ($dropped surse excluse)")
+                }
+            }
+        } finally {
+            loads?.finish("sports-sources")
         }
 
         // EPG-ul găsit pe o variantă se dă tuturor variantelor canalului (același nume, alt playlist sau altă țară).

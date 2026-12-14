@@ -313,7 +313,7 @@ fun SportsHubScreen(
             return@Column
         }
         if (standingsTab) {
-            StandingsTab(onOpenMatch = onOpenMatch)
+            StandingsTab(onOpenMatch = onOpenMatch, up = tabsReq)
             return@Column
         }
 
@@ -733,11 +733,18 @@ private fun MatchPreviewPanel(
             kotlinx.coroutines.delay(30_000)
         }
     }
-    val played by appContainer().playbackHealth.state.collectAsStateWithLifecycle()
-    val best = remember(entry, favorite, prefs, played) {
-        val part = MatchSources.partition(entry.orderedSources(isFavorite = favorite, prefs = prefs))
-        val pool = if (part.hasSure) part.sureAndExact else part.guesses
-        pool.map { it.members.first() }.take(3)
+    val structured = remember(entry) {
+        ro.ak.sportshub.core.sports.MatchSources.structure(
+            sources = entry.sources,
+            matchStartMs = entry.match.start,
+            matchEndMs = entry.match.end,
+            matchSport = entry.match.sport,
+            matchCompetition = entry.match.competition,
+            announcedStations = entry.match.stations,
+            channelCountry = { ch ->
+                ro.ak.sportshub.core.common.ChannelNameParser.parse(ch.name, ch.groupName).country
+            },
+        )
     }
     val start = Instant.ofEpochMilli(m.start).atZone(zone)
     Column(
@@ -809,7 +816,39 @@ private fun MatchPreviewPanel(
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(AkColors.Divider))
         Text(text = "CELE MAI BUNE SURSE", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp, color = AkColors.TextDim)
-        if (best.isEmpty()) {
+        if (structured.broadcastStations.isNotEmpty()) {
+            structured.broadcastStations.take(3).forEach { group ->
+                val bestVariant = group.variants.first()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val stationTitle = buildString {
+                        append(group.stationName)
+                        if (!group.country.isNullOrBlank()) append(" [${group.country}]")
+                    }
+                    Text(text = stationTitle, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+                    Text(text = group.variantCountText, fontSize = 13.sp, color = AkColors.TextDim, modifier = Modifier.padding(horizontal = 6.dp))
+                    VariantQualityBadge(bestVariant.channel.playlistId, bestVariant.channel.name, bestVariant.channel.quality)
+                }
+            }
+        } else if (structured.confirmedPpv.isNotEmpty()) {
+            structured.confirmedPpv.take(3).forEach { feed ->
+                val bestSrc = feed.sources.first()
+                val title = feed.slot?.title ?: bestSrc.channel.name
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text = title, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+                    Text(text = "${feed.sources.size} var.", fontSize = 13.sp, color = AkColors.TextDim, modifier = Modifier.padding(horizontal = 6.dp))
+                    VariantQualityBadge(bestSrc.channel.playlistId, bestSrc.channel.name, bestSrc.channel.quality)
+                }
+            }
+        } else if (structured.guesses.isNotEmpty()) {
+            structured.guesses.take(3).forEach { fam ->
+                val s = fam.members.first()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text = s.channel.name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                    Text(text = s.confidence.short(), fontSize = 14.sp, color = AkColors.TextDim, modifier = Modifier.padding(start = 8.dp))
+                    VariantQualityBadge(s.channel.playlistId, s.channel.name, s.channel.quality)
+                }
+            }
+        } else {
             Text(
                 text = if (SourceWindow.searches(entry.match, System.currentTimeMillis(), java.time.ZoneId.systemDefault())) {
                     "Nicio sursă în playlisturile tale."
@@ -820,21 +859,14 @@ private fun MatchPreviewPanel(
                 color = AkColors.TextDim,
             )
         }
-        best.forEach { s ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = s.channel.name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
-                Text(text = s.confidence.short(), fontSize = 14.sp, color = AkColors.TextDim, modifier = Modifier.padding(start = 8.dp))
-                VariantQualityBadge(s.channel.playlistId, s.channel.name, s.channel.quality)
-            }
+        val moreStations = (structured.broadcastStations.size - 3).coerceAtLeast(0)
+        val parts = buildList {
+            if (moreStations > 0) add("+ încă $moreStations " + (if (moreStations == 1) "post TV" else "posturi TV"))
+            if (structured.confirmedPpv.isNotEmpty()) add("${structured.allConfirmedPpvCount} PPV confirmate")
+            if (structured.unconfirmedPpvFolders.isNotEmpty()) add("${structured.unconfirmedPpvFolders.size} ${if (structured.unconfirmedPpvFolders.size == 1) "folder PPV" else "foldere PPV"}")
+            if (structured.guesses.isNotEmpty()) add("${structured.guesses.size} presupuse")
         }
-        val more = entry.summary.count - best.size
-        val hiddenGuesses = entry.sources.count { !it.rejected && it.confidence.guess && it.confidence != ro.ak.sportshub.core.sports.Confidence.ELSEWHERE }
-        if (more > 0 || (entry.summary.sure > 0 && hiddenGuesses > 0)) {
-            val parts = buildList {
-                if (more > 0) add("+ încă $more " + (if (more == 1) "sursă" else "surse"))
-                if (entry.summary.sure == 0 && hiddenGuesses > 0) add("$hiddenGuesses presupuse")
-                else if (hiddenGuesses > 0) add("$hiddenGuesses presupuneri pliate")
-            }
+        if (parts.isNotEmpty()) {
             Text(
                 text = parts.joinToString(" · "),
                 fontSize = 14.sp,

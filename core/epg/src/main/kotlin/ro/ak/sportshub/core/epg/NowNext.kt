@@ -35,7 +35,7 @@ data class EpgUpdatePolicy(
     /** La câte ore se descarcă din nou; 0 = doar manual. */
     val intervalHours: Int = 12,
     /** Câte zile înainte se păstrează. */
-    val daysAhead: Int = 3,
+    val daysAhead: Int = 2,
     /** Câte ore în urmă (pentru „ce a fost”). */
     val hoursBack: Int = 24,
 ) {

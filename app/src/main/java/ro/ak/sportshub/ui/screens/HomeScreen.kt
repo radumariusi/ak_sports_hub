@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import ro.ak.sportshub.ui.components.AkLogo
 import ro.ak.sportshub.ui.components.ChoiceDialog
+import ro.ak.sportshub.ui.components.SyncIndicator
 import ro.ak.sportshub.ui.components.TabStrip
 import ro.ak.sportshub.ui.theme.AkFonts
 import ro.ak.sportshub.ui.theme.AkColors
@@ -105,6 +106,7 @@ fun HomeScreen(
             ro.ak.sportshub.ui.components.ActionButton(text = "⌕ Caută", onClick = onOpenSearch, modifier = Modifier.padding(end = 14.dp))
             HeaderClock()
         }
+        SyncIndicator()
         Column(modifier = Modifier.fillMaxSize().padding(top = 6.dp)) {
             androidx.compose.runtime.CompositionLocalProvider(ro.ak.sportshub.ui.components.LocalSectionSwitched provides switchedSection) {
             sectionStates.SaveableStateProvider(section) { when (section) {

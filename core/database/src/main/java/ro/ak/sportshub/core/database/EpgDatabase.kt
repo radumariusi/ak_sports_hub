@@ -186,6 +186,16 @@ interface EpgDao {
     @Query("DELETE FROM programmes WHERE stop < :before")
     suspend fun deleteEndedBefore(before: Long)
 
+    /** Șterge emisiunile canalelor EPG care nu sunt legate în epg_map, dacă epg_map este populat. */
+    @Query(
+        """
+        DELETE FROM programmes
+        WHERE epgChannelId NOT IN (SELECT DISTINCT epgChannelId FROM epg_map)
+          AND (SELECT COUNT(*) FROM epg_map) > 0
+        """,
+    )
+    suspend fun deleteUnmappedProgrammes(): Int
+
     // Potrivirea canal ↔ EPG
 
     @Query("DELETE FROM epg_map WHERE playlistId = :playlistId")

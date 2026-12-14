@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -77,7 +78,7 @@ private val NextFormat = DateTimeFormatter.ofPattern("EEE d MMM · HH:mm", RoLoc
  * Clasamentul se cere doar când alegi liga (cel mult o dată la 6 ore); cu „Fără spoilere” forma nu se arată.
  */
 @Composable
-fun StandingsTab(onOpenMatch: (String) -> Unit) {
+fun StandingsTab(onOpenMatch: (String) -> Unit, up: FocusRequester? = null) {
     val container = appContainer()
     val settings by container.sportsSettings.settings.collectAsStateWithLifecycle()
     val snapshot by container.sports.snapshot.collectAsStateWithLifecycle()
@@ -110,9 +111,10 @@ fun StandingsTab(onOpenMatch: (String) -> Unit) {
     }
 
     Row(modifier = Modifier.fillMaxSize().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-        LazyColumn(contentPadding = ListPadding, modifier = Modifier.width(320.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        LazyColumn(contentPadding = ListPadding, modifier = Modifier.width(320.dp).fillMaxHeight().focusProperties { up?.let { this.up = it } }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             items(leagues, key = { it.key }) { l ->
                 ListRow(
+                    modifier = Modifier.focusProperties { up?.let { this.up = it } },
                     title = when (l.key) {
                         "ATP" -> "Grand Slam · simplu masculin"
                         "WTA" -> "Grand Slam · simplu feminin"
@@ -130,7 +132,7 @@ fun StandingsTab(onOpenMatch: (String) -> Unit) {
         val state = league?.let { states[it.key] }
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
             if (league == null) return@Column
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.focusProperties { up?.let { this.up = it } }) {
                 Text(
                     text = league.competition,
                     fontSize = 24.sp,
@@ -142,7 +144,7 @@ fun StandingsTab(onOpenMatch: (String) -> Unit) {
                     ActionButton(
                         text = if (showBracket) "Clasament" else "Tablou",
                         onClick = { bracketChoice = bracketChoice + (league.key to !showBracket) },
-                        modifier = Modifier.padding(end = 10.dp),
+                        modifier = Modifier.padding(end = 10.dp).focusProperties { up?.let { this.up = it } },
                     )
                 }
                 ActionButton(
@@ -152,6 +154,7 @@ fun StandingsTab(onOpenMatch: (String) -> Unit) {
                             if (showBracket) container.standings.loadBracket(league, force = true) else container.standings.load(league, force = true)
                         }
                     },
+                    modifier = Modifier.focusProperties { up?.let { this.up = it } },
                 )
             }
             if (showBracket) {

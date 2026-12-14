@@ -41,13 +41,16 @@ class LogoImages(context: Context, private val http: OkHttpClient, private val p
         memory.get(url)?.let { return@withContext it }
         if (!trimmed) trim()
         val file = File(dir, sha1(url) + ".img")
-        if (!file.exists()) {
+        if (file.exists()) {
+            file.setLastModified(System.currentTimeMillis())
+        } else {
             if (playing.value || url in failed) return@withContext null
             val ok = downloads.withPermit { file.exists() || download(url, file) }
             if (!ok) {
                 failed += url
                 return@withContext null
             }
+            trim(MAX_FILES)
         }
         val bmp = runCatching { decode(file, px) }.getOrNull()
         if (bmp == null) {
@@ -92,24 +95,25 @@ class LogoImages(context: Context, private val http: OkHttpClient, private val p
         return BitmapFactory.decodeFile(file.path, opts)?.asImageBitmap()
     }
 
-    /** O dată pe rulare: dacă s-au strâns prea multe sigle, le șterge pe cele mai vechi. */
+    /** Dacă s-au strâns prea multe sigle, le șterge pe cele mai vechi (LRU). */
     @Synchronized
-    private fun trim() {
-        if (trimmed) return
+    fun trim(maxFiles: Int = MAX_FILES): Int {
         trimmed = true
-        val files = dir.listFiles()?.filter { it.isFile } ?: return
+        val files = dir.listFiles()?.filter { it.isFile } ?: return 0
         files.filter { it.name.endsWith(".tmp") }.forEach { it.delete() }
         val images = files.filter { it.name.endsWith(".img") }
-        if (images.size <= MAX_FILES) return
-        images.sortedBy { it.lastModified() }.take(images.size - MAX_FILES).forEach { it.delete() }
+        if (images.size <= maxFiles) return 0
+        val toDelete = images.sortedBy { it.lastModified() }.take(images.size - maxFiles)
+        toDelete.forEach { it.delete() }
+        return toDelete.size
     }
 
     private fun sha1(text: String): String =
         MessageDigest.getInstance("SHA-1").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 
-    private companion object {
+    companion object {
         const val MEMORY_ITEMS = 300
-        const val MAX_FILES = 3000
-        const val MAX_BYTES = 512 * 1024
+        const val MAX_FILES = 250
+        const val MAX_BYTES = 128 * 1024
     }
 }

@@ -1749,7 +1749,7 @@ private fun VariantsPanel(controller: PlayerController, currentId: Long?, onPick
     }
 }
 
-/** Sursele meciului de pe ecran, în ordinea din Sports Hub (aceleași etichete: încredere, limbă, calitate). */
+/** Sursele meciului de pe ecran, structurate pe posturi principale de transmisie liniare și secțiuni PPV curate. */
 @Composable
 private fun MatchSourcesPanel(
     entry: MatchEntry,
@@ -1759,34 +1759,200 @@ private fun MatchSourcesPanel(
     onPick: (Long) -> Unit,
     modifier: Modifier,
 ) {
-    val list = remember(entry, favorite, prefs) {
-        entry.orderedSources(isFavorite = favorite, prefs = prefs).flatMap { it.members }
+    val structured = remember(entry) {
+        ro.ak.sportshub.core.sports.MatchSources.structure(
+            sources = entry.sources,
+            matchStartMs = entry.match.start,
+            matchEndMs = entry.match.end,
+            matchSport = entry.match.sport,
+            matchCompetition = entry.match.competition,
+            announcedStations = entry.match.stations,
+            channelCountry = { ch ->
+                ro.ak.sportshub.core.common.ChannelNameParser.parse(ch.name, ch.groupName).country
+            },
+        )
     }
+    var expandedFolders by remember { mutableStateOf(setOf<String>()) }
     SidePanel(modifier.width(600.dp)) {
         Column {
             SectionLabel("Surse · ${entry.match.title}")
-            val current = list.indexOfFirst { it.channel.id == currentId }.coerceAtLeast(0)
-            val listState = rememberLazyListState(initialFirstVisibleItemIndex = (current - 4).coerceAtLeast(0))
             val focus = remember { FocusRequester() }
-            LaunchedEffect(list) { runCatching { focus.requestFocus() } }
-            LazyColumn(contentPadding = ListPadding, state = listState, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                itemsIndexed(list, key = { i, src -> "${src.channel.id}:$i" }) { index, src ->
-                    val c = src.channel
-                    ListRow(
-                        title = c.name,
-                        subtitle = listOfNotNull(
-                            if (src.rejected) "respinsă de tine" else src.confidence.label,
-                            src.station,
-                            c.playlistName,
-                        ).joinToString(" · "),
-                        selected = c.id == currentId,
-                        onClick = { onPick(c.id) },
-                        modifier = if (index == current) Modifier.focusRequester(focus) else Modifier,
-                        trailing = {
-                            src.language?.let { Badge(text = it.uppercase(), color = AkColors.Focus) }
-                            VariantQualityBadge(c.playlistId, c.name, c.quality)
-                        },
-                    )
+            LaunchedEffect(entry.match.id) { runCatching { focus.requestFocus() } }
+            LazyColumn(contentPadding = ListPadding, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                // 1. Canale principale liniare
+                if (structured.broadcastStations.isNotEmpty()) {
+                    item(key = "sec:broadcast") {
+                        SectionLabel("Canale principale de transmisie (${structured.broadcastStations.size})")
+                    }
+                    structured.broadcastStations.forEach { group ->
+                        item(key = "st_hdr:" + group.stationName + ":" + group.country) {
+                            Text(
+                                text = group.headerText,
+                                fontSize = 14.sp,
+                                fontFamily = AkFonts.Condensed,
+                                fontWeight = FontWeight.Bold,
+                                color = AkColors.Accent,
+                                modifier = Modifier.padding(start = 14.dp, top = 6.dp, bottom = 2.dp),
+                            )
+                        }
+                        group.variants.forEach { s ->
+                            val c = s.channel
+                            item(key = "s:" + c.id) {
+                                ListRow(
+                                    title = c.name,
+                                    subtitle = listOfNotNull(group.stationName, c.playlistName).joinToString(" · "),
+                                    selected = c.id == currentId,
+                                    onClick = { onPick(c.id) },
+                                    modifier = if (c.id == currentId) Modifier.focusRequester(focus) else Modifier,
+                                    trailing = {
+                                        s.language?.let { Badge(text = it.uppercase(), color = AkColors.Focus) }
+                                        VariantQualityBadge(c.playlistId, c.name, c.quality)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                // 2. PPV Confirmat
+                if (structured.confirmedPpv.isNotEmpty()) {
+                    item(key = "sec:confirmed_ppv") {
+                        SectionLabel("Evenimente PPV confirmate (${structured.allConfirmedPpvCount})")
+                    }
+                    structured.confirmedPpv.forEachIndexed { i, feed ->
+                        val title = feed.slot?.title ?: feed.sources.firstOrNull()?.channel?.name ?: "Eveniment PPV"
+                        item(key = "ppv_feed_hdr:$i") {
+                            Text(
+                                text = "$title · ${feed.broadcastWindow.formatText()}",
+                                fontSize = 14.sp,
+                                fontFamily = AkFonts.Condensed,
+                                fontWeight = FontWeight.Bold,
+                                color = AkColors.Accent,
+                                modifier = Modifier.padding(start = 14.dp, top = 6.dp, bottom = 2.dp),
+                            )
+                        }
+                        feed.sources.forEach { s ->
+                            val c = s.channel
+                            item(key = "s:" + c.id) {
+                                ListRow(
+                                    title = c.name,
+                                    subtitle = listOfNotNull("PPV confirmat", c.playlistName).joinToString(" · "),
+                                    selected = c.id == currentId,
+                                    onClick = { onPick(c.id) },
+                                    trailing = {
+                                        s.language?.let { Badge(text = it.uppercase(), color = AkColors.Focus) }
+                                        VariantQualityBadge(c.playlistId, c.name, c.quality)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                // 3. Foldere PPV neconfirmate (compacte, transparente)
+                if (structured.unconfirmedPpvFolders.isNotEmpty()) {
+                    item(key = "sec:unconfirmed_ppv") {
+                        SectionLabel("Feed-uri PPV neconfirmate (${structured.unconfirmedPpvFolders.size})")
+                    }
+                    structured.unconfirmedPpvFolders.forEach { fGroup ->
+                        val fKey = fGroup.folderName + ":" + fGroup.reason.name
+                        val isExp = fKey in expandedFolders
+                        item(key = "f:$fKey") {
+                            ListRow(
+                                title = "📁 ${fGroup.folderName} (${fGroup.sources.size} ${if (fGroup.sources.size == 1) "canal" else "canale"})",
+                                subtitle = "Motiv: ${fGroup.reason.label} · ${if (isExp) "Apasă pentru restrângere" else "Apasă pentru afișare"}",
+                                onClick = { expandedFolders = if (isExp) expandedFolders - fKey else expandedFolders + fKey },
+                                trailing = {
+                                    Badge(text = if (isExp) "RESTRÂNGE" else "DESCHIDE", color = AkColors.Panel)
+                                },
+                            )
+                        }
+                        if (isExp) {
+                            fGroup.sources.forEach { s ->
+                                val c = s.channel
+                                item(key = "s:" + c.id) {
+                                    ListRow(
+                                        title = c.name,
+                                        subtitle = listOfNotNull("PPV neconfirmat", fGroup.reason.label, c.playlistName).joinToString(" · "),
+                                        selected = c.id == currentId,
+                                        onClick = { onPick(c.id) },
+                                        modifier = Modifier.padding(start = 12.dp),
+                                        trailing = {
+                                            s.language?.let { Badge(text = it.uppercase(), color = AkColors.Focus) }
+                                            VariantQualityBadge(c.playlistId, c.name, c.quality)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                // 4. Presupuneri
+                if (structured.guesses.isNotEmpty()) {
+                    item(key = "sec:guesses") {
+                        SectionLabel("Presupuneri (${structured.guesses.size})")
+                    }
+                    structured.guesses.forEach { fam ->
+                        fam.members.forEach { s ->
+                            val c = s.channel
+                            item(key = "s:" + c.id) {
+                                ListRow(
+                                    title = c.name,
+                                    subtitle = listOfNotNull(s.confidence.label, s.station, c.playlistName).joinToString(" · "),
+                                    selected = c.id == currentId,
+                                    onClick = { onPick(c.id) },
+                                    trailing = {
+                                        s.language?.let { Badge(text = it.uppercase(), color = AkColors.Focus) }
+                                        VariantQualityBadge(c.playlistId, c.name, c.quality)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                // 5. Bifate „nu transmite”
+                if (structured.elsewhere.isNotEmpty()) {
+                    item(key = "sec:elsewhere") {
+                        SectionLabel("Bifate „nu transmite” (${structured.elsewhere.size})")
+                    }
+                    structured.elsewhere.forEach { fam ->
+                        fam.members.forEach { s ->
+                            val c = s.channel
+                            item(key = "s:" + c.id) {
+                                ListRow(
+                                    title = c.name,
+                                    subtitle = listOfNotNull("EPG-ul arată altceva", s.airing, c.playlistName).joinToString(" · "),
+                                    selected = c.id == currentId,
+                                    onClick = { onPick(c.id) },
+                                    trailing = {
+                                        s.language?.let { Badge(text = it.uppercase(), color = AkColors.Focus) }
+                                        VariantQualityBadge(c.playlistId, c.name, c.quality)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                // 6. Respinse
+                if (structured.rejected.isNotEmpty()) {
+                    item(key = "sec:rejected") {
+                        SectionLabel("Respinse (${structured.rejected.size})")
+                    }
+                    structured.rejected.forEach { fam ->
+                        fam.members.forEach { s ->
+                            val c = s.channel
+                            item(key = "s:" + c.id) {
+                                ListRow(
+                                    title = c.name,
+                                    subtitle = listOfNotNull("respinsă de tine", c.playlistName).joinToString(" · "),
+                                    selected = c.id == currentId,
+                                    onClick = { onPick(c.id) },
+                                    trailing = {
+                                        s.language?.let { Badge(text = it.uppercase(), color = AkColors.Focus) }
+                                        VariantQualityBadge(c.playlistId, c.name, c.quality)
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
