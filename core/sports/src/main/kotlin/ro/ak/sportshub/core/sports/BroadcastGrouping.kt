@@ -113,6 +113,7 @@ data class StructuredMatchSources<T>(
 object BroadcastGrouping {
 
     private val GROUP_PREFIX_REGEX = Regex("""^\s*[|\[(]?\s*([A-Za-z]{2,3})\s*(?:[|\]):]|\s*[-–—|]\s*)""")
+    private val SPLIT_PREFIX_REGEX = Regex("""[\s|:_\-\]]+""")
     private val VS_DASH_REGEX = Regex("""\s+(?i:vs\.?|v\.?|x|×|@)\s+|\s+[-–—/]\s+""")
 
     private val CANONICAL_COUNTRIES: Map<String, String> = mapOf(
@@ -194,7 +195,7 @@ object BroadcastGrouping {
             GROUP_PREFIX_REGEX.find(groupName)?.let { m ->
                 normalizeCountryCode(m.groupValues[1])?.let { return it }
             }
-            val firstWord = groupName.trim().split(Regex("""[\s|:_\-\]]+""")).firstOrNull()
+            val firstWord = groupName.trim().split(SPLIT_PREFIX_REGEX).firstOrNull()
             normalizeCountryCode(firstWord)?.let { return it }
         }
 
@@ -286,11 +287,41 @@ object BroadcastGrouping {
             competition = matchCompetition,
         )
 
-        // Indexăm sloturile după canalId și după groupKey
-        val slotsById = eventSlots.associateBy { it.channelId }
-        val slotsByGroupKey = eventSlots.associateBy { ChannelNameParser.parse(it.channelName, it.group).groupKey }
-
+        // Indexăm sloturile o singură dată (O(M)) ca să evităm O(N*M) în buclele de potrivire
         fun cleanAlpha(text: String): String = Sport.fold(text).filter { it.isLetterOrDigit() }
+
+        class PrecomputedSlot(
+            val slot: EventSlot,
+            val groupKey: String,
+            val cleanName: String,
+            val withoutVs: String,
+            val homeClean: String?,
+            val awayClean: String?,
+        )
+
+        val slotsById = HashMap<Long, EventSlot>(eventSlots.size * 2)
+        val slotsByGroupKey = HashMap<String, EventSlot>(eventSlots.size * 2)
+        val slotsByCleanName = HashMap<String, EventSlot>(eventSlots.size * 2)
+        val slotGroupKeys = HashMap<Long, String>(eventSlots.size * 2)
+        val precomputedSlots = ArrayList<PrecomputedSlot>(eventSlots.size)
+        val confirmedTeamSlots = ArrayList<EventSlot>()
+        for (slot in eventSlots) {
+            val gk = ChannelNameParser.parse(slot.channelName, slot.group).groupKey
+            val clean = cleanAlpha(slot.channelName)
+            slotsById[slot.channelId] = slot
+            slotsByGroupKey[gk] = slot
+            if (clean.isNotEmpty()) slotsByCleanName.putIfAbsent(clean, slot)
+            slotGroupKeys[slot.channelId] = gk
+            precomputedSlots += PrecomputedSlot(
+                slot = slot,
+                groupKey = gk,
+                cleanName = clean,
+                withoutVs = clean.replace("vs", "").replace("v", ""),
+                homeClean = slot.home?.let(::cleanAlpha)?.takeIf { it.isNotEmpty() },
+                awayClean = slot.away?.let(::cleanAlpha)?.takeIf { it.isNotEmpty() },
+            )
+            if (slot.home != null && slot.away != null) confirmedTeamSlots += slot
+        }
 
         fun findSlotFor(source: MatchSource<T>): EventSlot? {
             val id = extractChannelId(source.channel)
@@ -298,31 +329,25 @@ object BroadcastGrouping {
             slotsByGroupKey[source.groupKey]?.let { return it }
 
             val srcKey = cleanAlpha(source.groupKey)
+            slotsByCleanName[srcKey]?.let { return it }
             val srcChan = extractChannelName(source.channel)?.let(::cleanAlpha).orEmpty()
+            if (srcChan.isNotEmpty()) slotsByCleanName[srcChan]?.let { return it }
 
-            // 1. Direct name / key match
-            for (slot in eventSlots) {
-                val slotName = cleanAlpha(slot.channelName)
-                if (slotName == srcKey || slotName == srcChan) return slot
-            }
-
-            // 2. Substring / normalized team match
-            for (slot in eventSlots) {
-                val slotClean = cleanAlpha(slot.channelName)
-                val slotWithoutVs = slotClean.replace("vs", "").replace("v", "")
-                if (slotClean.contains(srcKey) || slotWithoutVs.contains(srcKey) || srcKey.contains(slotClean)) return slot
-
-                val h = slot.home?.let(::cleanAlpha)
-                val a = slot.away?.let(::cleanAlpha)
-                if (!h.isNullOrBlank() && !a.isNullOrBlank() && srcKey.contains(h) && srcKey.contains(a)) {
-                    return slot
+            // 2. Substring / normalized team match (folosind câmpurile precalculate)
+            if (srcKey.isNotEmpty()) {
+                for (ps in precomputedSlots) {
+                    if (ps.cleanName.isNotEmpty() && (ps.cleanName.contains(srcKey) || ps.withoutVs.contains(srcKey) || srcKey.contains(ps.cleanName))) {
+                        return ps.slot
+                    }
+                    if (ps.homeClean != null && ps.awayClean != null && srcKey.contains(ps.homeClean) && srcKey.contains(ps.awayClean)) {
+                        return ps.slot
+                    }
                 }
             }
 
             // 3. If source has Confidence.EVENT and there's a confirmed slot with two teams
-            if (source.confidence == Confidence.EVENT) {
-                val confirmedSlots = eventSlots.filter { it.home != null && it.away != null }
-                if (confirmedSlots.size == 1) return confirmedSlots.single()
+            if (source.confidence == Confidence.EVENT && confirmedTeamSlots.size == 1) {
+                return confirmedTeamSlots[0]
             }
 
             return null
@@ -378,16 +403,25 @@ object BroadcastGrouping {
         // Corelăm sursele neconfirmate cu sloturile rămase sau creăm sloturi sintetice pentru sursele neconfirmate fără slot
         val unconfirmedFeedBuckets = LinkedHashMap<Pair<String, PpvAssociationReason>, MutableList<MatchSource<T>>>()
 
-        // Adăugăm sloturile active din playlist
+        // Indexăm sursele PPV neconfirmate o singură dată după channelId și groupKey (O(N))
+        val unconfirmedById = HashMap<Long, MutableList<MatchSource<T>>>()
+        val unconfirmedByGroupKey = HashMap<String, MutableList<MatchSource<T>>>()
+        for (s in unconfirmedPpvSources) {
+            extractChannelId(s.channel)?.let { id ->
+                unconfirmedById.getOrPut(id) { ArrayList() } += s
+            }
+            unconfirmedByGroupKey.getOrPut(s.groupKey) { ArrayList() } += s
+        }
+
+        // Adăugăm sloturile active din playlist în O(M)
         for (slot in remainingSlots) {
             val folder = slot.group?.trim()?.ifEmpty { null } ?: "PPV"
             val reason = classifyPpvReason(slot, matchSport, matchCountry)
             val bucket = unconfirmedFeedBuckets.getOrPut(folder to reason) { ArrayList() }
-            val matching = unconfirmedPpvSources.filter { s ->
-                val id = extractChannelId(s.channel)
-                id == slot.channelId || s.groupKey == ChannelNameParser.parse(slot.channelName, slot.group).groupKey
+            unconfirmedById[slot.channelId]?.let { bucket.addAll(it) }
+            slotGroupKeys[slot.channelId]?.let { gk ->
+                unconfirmedByGroupKey[gk]?.let { bucket.addAll(it) }
             }
-            bucket.addAll(matching)
         }
 
         // Pentru sursele neconfirmate care nu aveau un slot explicit în remainingSlots
